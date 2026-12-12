@@ -8,7 +8,7 @@
  * @link    https://github.com/DannyCarlton/ClassicCommand
  */
 
-define( 'CPM_VERSION', '1.3.7' );
+define( 'CPM_VERSION', '1.3.8' );
 define( 'CPM_ROOT', dirname( __DIR__ ) );
 define( 'DAY_SECONDS_CPM', 86400 );
 
@@ -1807,7 +1807,8 @@ function cpm_addon_version() {
  */
 function cpm_theme_block_needs( array $site ) {
 	$out = array();
-	if ( empty( $site['status']['blocks']['themes'] ) ) {
+	// WordPress reads theme.json and patterns itself, so only ClassicPress sites need the plugin.
+	if ( empty( $site['status']['blocks']['themes'] ) || 'WordPress' === $site['status']['software'] ) {
 		return $out;
 	}
 	foreach ( (array) $site['status']['blocks']['themes'] as $slug => $t ) {

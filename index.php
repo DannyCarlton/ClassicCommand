@@ -506,6 +506,9 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 				break;
 
 			case 'install':
+				if ( $site && ! empty( $site['keep_wp'] ) && isset( $site['status']['software'] ) && 'WordPress' === $site['status']['software'] ) {
+					throw new RuntimeException( 'This site is set to stay on WordPress. Click Allow converting first.' );
+				}
 				cpm_log( $label . ': install ClassicPress started' );
 				$log = cpm_install( $id );
 				cpm_flash( 'good', $label . ': ClassicPress installed and locked.', $log );
@@ -527,6 +530,22 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 				cpm_refresh( $id );
 				cpm_log( $label . ': unlocked for ' . $hours . ' hour(s)' );
 				cpm_flash( 'good', $label . ': unlocked for ' . $hours . ' hour(s).', $out['log'] );
+				break;
+
+			case 'keep_wp':
+			case 'allow_convert':
+				if ( ! $site ) {
+					throw new RuntimeException( 'Unknown site.' );
+				}
+				$s = cpm_sites()[ $id ];
+				if ( 'keep_wp' === $action ) {
+					$s['keep_wp'] = true;
+				} else {
+					unset( $s['keep_wp'] );
+				}
+				cpm_save_site( $id, $s );
+				cpm_log( $label . ': ' . ( 'keep_wp' === $action ? 'set to stay on WordPress' : 'converting allowed again' ) );
+				cpm_flash( 'good', $label . ': ' . ( 'keep_wp' === $action ? 'kept on WordPress. The Convert button and conversion warnings are hidden, and Auto-convert back leaves it alone.' : 'converting is allowed again.' ) );
 				break;
 
 			case 'clear_alerts':
@@ -743,13 +762,16 @@ $flash = isset( $_SESSION['flash'] ) ? $_SESSION['flash'] : array();
 unset( $_SESSION['flash'] );
 $csrf = cpm_csrf();
 
-$count = array( 'ClassicPress' => 0, 'WordPress' => 0, 'locked' => 0, 'alerts' => 0, 'down' => 0 );
+$count = array( 'ClassicPress' => 0, 'WordPress' => 0, 'wp_open' => 0, 'locked' => 0, 'alerts' => 0, 'down' => 0 );
 foreach ( $sites as $s ) {
 	if ( ! empty( $s['health']['problem'] ) ) {
 		$count['down']++;
 	}
 	if ( isset( $s['status']['software'] ) ) {
 		$count[ $s['status']['software'] ]++;
+		if ( 'WordPress' === $s['status']['software'] && empty( $s['keep_wp'] ) ) {
+			$count['wp_open']++;
+		}
 		if ( 'locked' === $s['status']['lock']['state'] ) {
 			$count['locked']++;
 		}
@@ -783,7 +805,7 @@ function cpm_site_attn( array $s, $release ) {
 	$lock  = $st ? $st['lock'] : null;
 	$is_wp = $st && 'WordPress' === $st['software'];
 	$older = $st && ! $is_wp && $release && version_compare( preg_replace( '/\+.*$/', '', (string) $st['cp_version'] ), $release['version'], '<' );
-	if ( ! $st || $is_wp || ! empty( $s['health']['problem'] ) || ! empty( $s['cert_problem'] ) || ! empty( $s['error'] ) ) {
+	if ( ! $st || ( $is_wp && empty( $s['keep_wp'] ) ) || ! empty( $s['health']['problem'] ) || ! empty( $s['cert_problem'] ) || ! empty( $s['error'] ) ) {
 		return 0;
 	}
 	if ( ! empty( $s['alerts'] ) || ! empty( $s['convert_blocked'] ) || ( $lock && 'locked' !== $lock['state'] ) ) {
@@ -874,7 +896,7 @@ cpm_page_start( $views[ $view ][0], array( 'shell' => true, 'alerts' => $count['
 	<div class="chips">
 		<span class="chip"><?php echo count( $sites ); ?> site<?php echo 1 === count( $sites ) ? '' : 's'; ?></span>
 		<span class="chip <?php echo $count['ClassicPress'] ? 'good' : ''; ?>"><?php echo $count['ClassicPress']; ?> ClassicPress</span>
-		<span class="chip <?php echo $count['WordPress'] ? 'bad' : ''; ?>"><?php echo $count['WordPress']; ?> WordPress</span>
+		<span class="chip <?php echo $count['wp_open'] ? 'bad' : ''; ?>"<?php echo $count['WordPress'] > $count['wp_open'] ? ' title="' . h( ( $count['WordPress'] - $count['wp_open'] ) . ' kept on WordPress on purpose' ) . '"' : ''; ?>><?php echo $count['WordPress']; ?> WordPress</span>
 		<span class="chip"><?php echo $count['locked']; ?> locked</span>
 		<?php if ( $count['down'] ) : ?><span class="chip bad"><?php echo $count['down']; ?> not working</span><?php endif; ?>
 		<?php if ( $count['alerts'] ) : ?><span class="chip bad"><?php echo $count['alerts']; ?> alert<?php echo 1 === $count['alerts'] ? '' : 's'; ?></span><?php endif; ?>
@@ -1185,6 +1207,7 @@ $pk_fix   = "On the server, open config.php in the manager's folder (" . CPM_ROO
 		$st   = isset( $s['status'] ) ? $s['status'] : null;
 		$lock = $st ? $st['lock'] : null;
 		$is_wp = $st && 'WordPress' === $st['software'];
+		$kept  = $is_wp && ! empty( $s['keep_wp'] );
 		// Ignore build details after '+' (2.7.4+migration.20261021 is 2.7.4), as version numbers should.
 		$older = $st && ! $is_wp && $release && version_compare( preg_replace( '/\+.*$/', '', (string) $st['cp_version'] ), $release['version'], '<' );
 		$attn = $attn_of[ $id ];
@@ -1196,7 +1219,7 @@ $pk_fix   = "On the server, open config.php in the manager's folder (" . CPM_ROO
 		};
 		?>
 	<tbody class="site-group<?php echo $id === $selected ? ' sel' : ''; ?>" data-id="<?php echo h( $id ); ?>" data-name="<?php echo h( $s['label'] ); ?>" data-attn="<?php echo (int) $attn; ?>">
-		<tr class="<?php echo $is_wp ? 'row-wp' : ''; ?>">
+		<tr class="<?php echo $is_wp && ! $kept ? 'row-wp' : ''; ?>">
 			<td>
 				<div class="site-cell">
 					<div class="mover">
@@ -1236,7 +1259,7 @@ $pk_fix   = "On the server, open config.php in the manager's folder (" . CPM_ROO
 			<td>
 				<?php if ( $st ) : ?>
 					<?php $full_ver = (string) ( $is_wp ? $st['wp_version'] : $st['cp_version'] ); ?>
-					<span class="badge <?php echo $is_wp ? 'wp' : 'cp'; ?>" title="<?php echo h( $st['software'] . ' ' . $full_ver ); ?>"><?php echo h( $st['software'] . ' ' . preg_replace( '/\+.*$/', '', $full_ver ) ); ?></span>
+					<span class="badge <?php echo $is_wp ? ( $kept ? 'wp-kept' : 'wp' ) : 'cp'; ?>" title="<?php echo h( $st['software'] . ' ' . $full_ver . ( $kept ? ' (kept on WordPress on purpose)' : '' ) ); ?>"><?php echo h( $st['software'] . ' ' . preg_replace( '/\+.*$/', '', $full_ver ) ); ?></span>
 					<?php if ( $older ) : ?><div class="small">Update available: <?php echo h( $release['version'] ); ?></div><?php endif; ?>
 				<?php else : ?>?<?php endif; ?>
 			</td>
@@ -1300,11 +1323,23 @@ $pk_fix   = "On the server, open config.php in the manager's folder (" . CPM_ROO
 						<button class="btn small" name="action" value="unlock" title="Allow plugin and theme updates from the site's dashboard. Core stays blocked.">Unlock</button>
 					</form>
 				<?php endif; ?>
-				<?php if ( $st && ( $is_wp || $older ) && $release ) : ?>
+				<?php if ( $st && ( ( $is_wp && ! $kept ) || $older ) && $release ) : ?>
 					<form method="post" class="js-install" data-title="<?php echo h( ( $is_wp ? 'Converting ' : 'Updating ' ) . $s['label'] . ' to ClassicPress ' . $release['version'] ); ?>" data-confirm="<?php echo h( json_encode( ( $is_wp ? 'Convert ' : 'Update ' ) . $s['label'] . ' to ClassicPress ' . $release['version'] . "?\n\nThe agent backs up the database and the current core first, swaps in ClassicPress and runs the database update. The manager then loads the home page and login page: if they worked before and don't now, the old core goes back at once. Otherwise the site is locked. Takes a minute or two; a window shows each step as it happens." ) ); ?>">
 						<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
 						<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
 						<button class="btn small danger" name="action" value="install"><?php echo $is_wp ? 'Convert to ClassicPress ' : 'Update to '; ?><?php echo h( $release['version'] ); ?></button>
+					</form>
+				<?php endif; ?>
+				<?php if ( $is_wp ) : ?>
+					<form method="post" class="keep-wp"<?php echo $kept ? '' : ' data-confirm="' . h( json_encode( 'Keep ' . $s['label'] . ' on WordPress?' . chr( 10 ) . chr( 10 ) . 'The Convert button and the warnings about converting go away, and Auto-convert back never converts this site. Checks, the lock and updates work as before. Allow converting undoes this.' ) ) . '"'; ?>>
+						<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
+						<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
+						<?php if ( $kept ) : ?>
+							<span class="small muted">Kept on WordPress</span>
+							<button class="btn small ghost" name="action" value="allow_convert" title="Show the Convert button and the warnings about converting again">Allow converting</button>
+						<?php else : ?>
+							<button class="btn small ghost" name="action" value="keep_wp" title="For a site that should stay on WordPress: hide the Convert button and the warnings about converting">Keep on WordPress</button>
+						<?php endif; ?>
 					</form>
 				<?php endif; ?>
 			</td>
@@ -1316,12 +1351,12 @@ $pk_fix   = "On the server, open config.php in the manager's folder (" . CPM_ROO
 				return cpm_when( $a['time'] ) . ': ' . $a['text'];
 			}, array_reverse( $s['alerts'] ) );
 		}
-		if ( $st && ! empty( $st['theme']['block'] ) ) {
+		if ( $st && ! empty( $st['theme']['block'] ) && ! $kept ) {
 			$notes['Theme'] = array( 'The active theme (' . $st['theme']['name'] . ') is a block theme. ClassicPress cannot display block themes, so the front end will be blank after converting. Switch to a classic theme first.' );
 		} elseif ( $st && ! empty( $st['theme']['missing'] ) ) {
 			$notes['Theme'] = array( 'The active theme (' . $st['theme']['name'] . ') is missing from wp-content/themes.' );
 		}
-		if ( $st && $st['plugin_warnings'] ) {
+		if ( $st && $st['plugin_warnings'] && ! $kept ) {
 			$notes['Plugins that ask for a newer WordPress than ClassicPress reports'] = $st['plugin_warnings'];
 		}
 		if ( $st && ! empty( $st['blocked']['quarantined'] ) ) {
@@ -1566,11 +1601,14 @@ $pk_fix   = "On the server, open config.php in the manager's folder (" . CPM_ROO
 												? 'Built from HTML templates with no index.php. It works here only as the parent of the active child theme, which supplies the PHP templates. On its own, ClassicPress can\'t display it.'
 												: 'Built from HTML templates with no index.php. ClassicPress can\'t display it: the front end comes out blank. Block Content for ClassicPress doesn\'t render block templates yet, so installing it won\'t make this theme display.';
 											$th_needs  = isset( $th_block_needs[ $tr['stylesheet'] ] ) && ! $tr['block'] && ! $th_addon_on ? $th_block_needs[ $tr['stylesheet'] ] : null;
+											if ( $kept ) {
+												$block_tip = 'Built from HTML templates. Fine on WordPress, where this site stays; ClassicPress could not display it.';
+											}
 											if ( $block_err ) {
 												$block_tip .= ' ClassicPress counts a theme without index.php as broken (it reports: ' . $tr['error'] . ') and doesn\'t check it for updates.';
 											}
 											?>
-											<?php if ( $tr['block'] ) : ?><span class="tag<?php echo $tr['parent_of_active'] ? '' : ' bad'; ?>" title="<?php echo h( $block_tip ); ?>">Block theme</span><?php endif; ?>
+											<?php if ( $tr['block'] ) : ?><span class="tag<?php echo $tr['parent_of_active'] || $kept ? '' : ' bad'; ?>" title="<?php echo h( $block_tip ); ?>">Block theme</span><?php endif; ?>
 											<?php if ( ! empty( $tr['error'] ) && ! $block_err ) : ?><span class="tag bad" title="<?php echo h( 'WordPress reports: ' . $tr['error'] . ' WordPress doesn\'t check broken themes for updates.' ); ?>">WordPress calls it broken</span><?php endif; ?>
 											<?php if ( ! empty( $tr['is_default'] ) ) : ?><span class="tag" title="WordPress switches to this theme if the active theme ever goes missing, so Remove unused keeps it.">Fallback</span><?php endif; ?>
 											<?php if ( $th_needs ) : ?><span class="tag warn" title="<?php echo h( 'This theme uses ' . $th_needs['what'] . ', which ClassicPress never loads. ' . ( $tr['active'] ? 'Its colors, fonts or patterns are missing until Block Content for ClassicPress is installed and switched on (see the Plugins box).' : 'If you switch to it, install Block Content for ClassicPress first (Plugins box), or its colors, fonts or patterns will be missing.' ) ); ?>">Needs Block Content</span><?php endif; ?>
@@ -1956,6 +1994,8 @@ label.sort-by select{font-size:12.5px;padding:3px 6px}
 .badge.cp{background:var(--cp-aqua)}
 .badge.lock-locked{background:var(--good)}
 .badge.wp,.badge.lock-none{background:var(--bad)}
+.badge.wp-kept{background:var(--muted)}
+.keep-wp{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px}
 .badge.lock-partial,.badge.lock-unlocked{background:var(--warn)}
 .actions form{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
 .actions select{font-size:12px;padding:3px 6px}

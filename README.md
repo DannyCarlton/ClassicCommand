@@ -96,6 +96,10 @@ Blocking the plugin doesn't switch off the host's server-side scanning.
 
 A tool running as root on the server can still replace core files; nothing inside the site can stop that. With **Auto-convert back** on (Protection settings), the scheduled check converts any locked site it finds turned into WordPress back to ClassicPress right away (backup first, at most one try per site per hour) and reports what it did. Without it, you get an alert and a **Convert** button.
 
+## Sites kept on WordPress
+
+The manager works with WordPress sites too, for example a test site you want to stay on WordPress. **Keep on WordPress** (under the site's Convert button) hides the Convert button and the warnings about converting, shows the site's WordPress badge in gray instead of red, and keeps Auto-convert back away from it. Checks, the lock, and plugin and theme updates work as before, and a theme update that makes the active theme a block theme is kept, since WordPress displays block themes. **Allow converting** undoes it.
+
 ## Where to run the manager
 
 The manager only ever starts connections to your sites, so it can run on a computer at home or in an office, or on a public web server. The manager's **Where this manager runs** page works out which one it's on (override with `'network'` in `config.php`, or `CPM_NETWORK` in Docker) and lists what that means.

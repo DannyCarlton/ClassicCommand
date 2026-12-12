@@ -35,7 +35,7 @@ foreach ( cpm_sites() as $id => $site ) {
 		$site = cpm_sites()[ $id ];
 
 		// Optional: turn a managed site that became WordPress back into ClassicPress right away.
-		if ( ! empty( $site['managed'] ) && 'WordPress' === $site['status']['software'] && cpm_settings()['auto_reconvert'] ) {
+		if ( ! empty( $site['managed'] ) && empty( $site['keep_wp'] ) && 'WordPress' === $site['status']['software'] && cpm_settings()['auto_reconvert'] ) {
 			// A conversion that broke the site was rolled back; trying again on a schedule would
 			// just break it again every hour. Wait for a Convert click (after the fix).
 			if ( ! empty( $site['convert_blocked'] ) ) {

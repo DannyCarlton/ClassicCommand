@@ -20,7 +20,7 @@ class CPGA_Auth_Error extends RuntimeException {}
 
 class CPGA_Core {
 
-	const VERSION      = '1.3.3';
+	const VERSION      = '1.3.4';
 	const GUARD_BEGIN  = '// BEGIN ClassicPress Guard';
 	const GUARD_END    = '// END ClassicPress Guard';
 	const MU_FILE      = 'cp-guard-agent-guard.php';
@@ -453,16 +453,45 @@ class CPGA_Core {
 
 	/**
 	 * Whether a theme (its folder, plus its parent's folder for a child theme) is a
-	 * block theme: an HTML index template and no index.php anywhere in the pair.
+	 * block theme: an HTML index template and no index.php with code in it anywhere in the
+	 * pair. (Twenty Twenty-Two's index.php is only a comment, so it doesn't count.)
 	 */
 	private static function is_block_theme( array $paths ) {
 		$has_php  = false;
 		$has_html = false;
 		foreach ( $paths as $path ) {
-			$has_php  = $has_php || is_file( $path . '/index.php' );
+			$has_php  = $has_php || self::php_has_code( $path . '/index.php' );
 			$has_html = $has_html || is_file( $path . '/templates/index.html' ) || is_file( $path . '/block-templates/index.html' );
 		}
 		return $has_html && ! $has_php;
+	}
+
+	/**
+	 * Whether a PHP file does anything: false when it is missing or holds only comments and
+	 * whitespace. Block themes such as Twenty Twenty-Two ship an index.php that is just a
+	 * comment, so having the file doesn't make a theme classic.
+	 */
+	private static function php_has_code( $file ) {
+		if ( ! is_file( $file ) ) {
+			return false;
+		}
+		$src = (string) @file_get_contents( $file, false, null, 0, 65536 );
+		if ( ! function_exists( 'token_get_all' ) ) {
+			return '' !== trim( $src );
+		}
+		foreach ( @token_get_all( $src ) as $t ) {
+			if ( ! is_array( $t ) ) {
+				return true;
+			}
+			if ( in_array( $t[0], array( T_OPEN_TAG, T_CLOSE_TAG, T_COMMENT, T_DOC_COMMENT, T_WHITESPACE ), true ) ) {
+				continue;
+			}
+			if ( T_INLINE_HTML === $t[0] && '' === trim( $t[1] ) ) {
+				continue;
+			}
+			return true;
+		}
+		return false;
 	}
 
 	/** Things on the site that are known to replace core files, plus any other must-use plugins. */
@@ -2036,6 +2065,8 @@ class CPGA_Core {
 			$in_use      = $slug === $active || $slug === (string) get_template();
 			$block_after = null;
 			$was_block   = $in_use && $this->front_end_is_block();
+			// Block themes are only a problem on ClassicPress; WordPress displays them.
+			$is_cp       = null !== $this->read_version()['cp'];
 
 			// Back up the theme's folder.
 			$bdir = $this->data . '/theme-backups/' . $slug . '-' . gmdate( 'Ymd-His' );
@@ -2071,12 +2102,12 @@ class CPGA_Core {
 			$new  = '' !== (string) $head['Version'] ? (string) $head['Version'] : '?';
 
 			// ClassicPress shows a blank page with a block theme, so a theme the site uses must stay classic.
-			if ( $in_use && ! $was_block && $this->front_end_is_block() ) {
+			if ( $is_cp && $in_use && ! $was_block && $this->front_end_is_block() ) {
 				$this->note( $name . ' ' . $new . ' is a block theme, which ClassicPress can\'t display. Putting ' . $old . ' back.' );
 				$this->restore_theme_backup( $bdir );
 				throw new RuntimeException( $name . ' ' . $new . ' is a block theme, which ClassicPress can\'t display, so ' . $old . ' was put back.' );
 			}
-			if ( ! $in_use && self::is_block_theme( array( $dest ) ) ) {
+			if ( $is_cp && ! $in_use && self::is_block_theme( array( $dest ) ) ) {
 				$block_after = true;
 				$this->note( 'Note: ' . $name . ' ' . $new . ' is a block theme. It isn\'t in use, so nothing breaks, but ClassicPress can\'t display it if you switch to it.' );
 			}
@@ -2403,7 +2434,7 @@ class CPGA_Core {
 				'template' => preg_match( '/^[ \t\/*#@]*Template:\s*([A-Za-z0-9._-]+)/mi', $head, $m ) ? $m[1] : '',
 				'json'     => is_file( $dir . '/theme.json' ),
 				'patterns' => (bool) glob( $dir . '/patterns/*.php' ),
-				'php'      => is_file( $dir . '/index.php' ),
+				'php'      => self::php_has_code( $dir . '/index.php' ),
 				'html'     => is_file( $dir . '/templates/index.html' ) || is_file( $dir . '/block-templates/index.html' ),
 			);
 		}

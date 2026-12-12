@@ -3,7 +3,7 @@
  * Plugin Name: Classic Command Agent
  * Plugin URI:  https://github.com/DannyCarlton/ClassicCommand
  * Description: Connects this site to Classic Command, which can convert it to ClassicPress, lock its core files, and show any attempt to replace them. An independent project, not made, endorsed or supported by ClassicPress.
- * Version:     1.3.3
+ * Version:     1.3.4
  * Author:      Danny Carlton
  * Author URI:  https://dannycarlton.com
  * License:     GPL-2.0-or-later

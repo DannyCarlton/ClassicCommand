@@ -2,7 +2,7 @@
 Contributors: dannycarlton
 Tags: classicpress, security, updates, multisite management
 Requires PHP: 7.4
-Stable tag: 1.3.3
+Stable tag: 1.3.4
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -40,6 +40,10 @@ Classic Command (formerly ClassicPress Manager) is an independent project. It is
 * A small block in wp-config.php between "BEGIN ClassicPress Guard" and "END ClassicPress Guard".
 
 == Changelog ==
+
+= 1.3.4 =
+* A theme whose index.php holds only comments (Twenty Twenty-Two ships one) now counts as a block theme. Before, Twenty Twenty-Two looked like a classic theme, so converting a site that used it gave no warning and left the front end blank.
+* On WordPress sites, a theme update that turns the theme in use into a block theme is kept. Only ClassicPress sites put the old version back, since WordPress displays block themes.
 
 = 1.3.3 =
 * Installs Block Content for ClassicPress from files Classic Command sends (signed, like an agent update), after checking every PHP file for errors; an existing copy is backed up to wp-content/cpga-data/plugin-backups first. The status reports how many posts and pages hold block-editor markup, whether the active theme has theme.json or block patterns, and the plugin's version and whether it is switched on. addon_remove switches it off and moves it to wp-content/cpga-data/plugin-removed. Only plugins on the agent's own list can be installed this way.
