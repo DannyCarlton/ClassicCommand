@@ -1079,14 +1079,6 @@ ob_start();
 		?>
 		<tr class="details-row">
 			<td colspan="5">
-				<?php $shot = 'https://s0.wordpress.com/mshots/v1/' . rawurlencode( rtrim( (string) $s['url'], '/' ) . '/' ) . '?w=480'; ?>
-				<div class="shotbox">
-					<a href="<?php echo h( $s['url'] ); ?>" target="_blank" rel="noopener" class="shot-link" title="Open the site in a new tab"><img class="shot" data-src="<?php echo h( $shot ); ?>" width="480" height="360" alt="<?php echo h( 'Home page of ' . $s['label'] ); ?>"></a>
-					<div class="small muted">
-						<span class="shot-state">Picture of the home page from WordPress.com&rsquo;s mShots service, which retakes it about once a day.</span>
-						<button type="button" class="btn small shot-refresh">Take a new picture</button>
-					</div>
-				</div>
 				<?php if ( ! empty( $s['convert_blocked'] ) ) : ?>
 					<div class="certbox">
 						<b>The last conversion was undone.</b> <?php echo h( 'On ' . cpm_when( $s['convert_blocked']['time'] ) . ', converting to ClassicPress ' . $s['convert_blocked']['version'] . ' broke the site, so the manager put the old core back. Reason: ' . $s['convert_blocked']['problem'] . '.' ); ?>
@@ -1776,10 +1768,6 @@ dialog.job .panel-hdr{margin:0}
 
 .downbox{border-left:4px solid var(--bad);background:#fcecea;border-radius:0 8px 8px 0;padding:8px 12px;margin-bottom:8px;font-size:13px}
 .downbox .small{margin-top:4px}
-.shotbox{margin:0 0 12px}
-.shotbox .shot-link{display:inline-block;line-height:0;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#f3f1f5}
-.shotbox img.shot{display:block;width:480px;max-width:100%;height:auto;aspect-ratio:4/3}
-.shotbox .small{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:6px;max-width:480px}
 .certbox{border-left:4px solid var(--warn);background:#fdf8ef;border-radius:0 8px 8px 0;padding:8px 12px;margin-bottom:8px;font-size:13px}
 .certbox p{margin:4px 0}
 .certbox dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;margin:6px 0}
@@ -2102,7 +2090,6 @@ function cpm_page_end() {
 			history.pushState({ site: id }, '', location.pathname + (id ? '?site=' + encodeURIComponent(id) : ''));
 		}
 		window.scrollTo(0, 0);
-		if (typeof shotsFor === 'function') { shotsFor(); }
 	};
 	document.addEventListener('click', function (e) {
 		var a = e.target.closest ? e.target.closest('a[data-site]') : null;
@@ -2112,53 +2099,6 @@ function cpm_page_end() {
 		if (q.value) { q.value = ''; q.dispatchEvent(new Event('input')); }
 		showSite(a.getAttribute('data-site'), true);
 	});
-	// Home page pictures (mShots). Loaded only when a site's details are shown. mShots
-	// answers with a placeholder until its picture is ready, and its picture comes back
-	// exactly as wide as asked (480), so anything else is tried again a few times.
-	var shotLoad = function (img, url, tries) {
-		img.onload = function () {
-			var box = img.closest('.shotbox');
-			var state = box ? box.querySelector('.shot-state') : null;
-			if (img.naturalWidth === 480) {
-				if (state) {
-					if (!state.getAttribute('data-text')) { state.setAttribute('data-text', state.textContent); }
-					state.textContent = img.getAttribute('data-busy') ? 'New picture taken at ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) + '.' : state.getAttribute('data-text');
-				}
-				img.removeAttribute('data-busy');
-				return;
-			}
-			if (state && !state.getAttribute('data-text')) { state.setAttribute('data-text', state.textContent); }
-			if (tries < 8) {
-				if (state) { state.textContent = 'mShots is taking the picture…'; }
-				setTimeout(function () { shotLoad(img, img.getAttribute('data-src') + '&_=' + Date.now(), tries + 1); }, 8000);
-			} else if (state) {
-				state.textContent = 'mShots hasn’t returned a picture. It can only reach sites the public internet can reach.';
-				img.removeAttribute('data-busy');
-			}
-		};
-		img.src = url;
-	};
-	var shotsFor = function () {
-		if (!sitesCard || !sitesCard.classList.contains('one-site')) { return; }
-		sitesCard.querySelectorAll('tbody.site-group.sel img.shot[data-src]').forEach(function (img) {
-			if (!img.getAttribute('src')) { shotLoad(img, img.getAttribute('data-src'), 0); }
-		});
-	};
-	document.addEventListener('click', function (e) {
-		var b = e.target.closest ? e.target.closest('.shot-refresh') : null;
-		if (!b) { return; }
-		var img = b.closest('.shotbox').querySelector('img.shot');
-		if (img.getAttribute('data-busy')) { return; }
-		img.setAttribute('data-busy', '1');
-		var state = b.closest('.shotbox').querySelector('.shot-state');
-		if (!state.getAttribute('data-text')) { state.setAttribute('data-text', state.textContent); }
-		state.textContent = 'Asking mShots for a new picture (takes about 15 seconds)…';
-		// requeue=true makes mShots drop its copy and take a new one. It still answers that
-		// request with the old copy, so ask for the picture again once it has had time.
-		new Image().src = img.getAttribute('data-src') + '&requeue=true&_=' + Date.now();
-		setTimeout(function () { shotLoad(img, img.getAttribute('data-src') + '&_=' + Date.now(), 0); }, 15000);
-	});
-	shotsFor();
 	window.addEventListener('popstate', function () {
 		var m = /[?&]site=([^&]*)/.exec(location.search);
 		var w = /[?&]view=([a-z]+)/.exec(location.search);
