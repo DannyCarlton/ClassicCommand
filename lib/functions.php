@@ -1590,6 +1590,10 @@ function cpm_install( $id ) {
 		if ( ! $after ) {
 			$say( 'The home page and login page load normally on ClassicPress.' );
 		}
+		$probe_offer = cpm_addon_offer( $probe );
+		if ( $probe_offer && 'install' === $probe_offer['action'] ) {
+			$say( $probe_offer['why'] . ' Block Content for ClassicPress fixes that: use Add Block Content for ClassicPress in the site\'s Plugins box.' );
+		}
 
 		cpm_job_note( $id, 'Locking the site.' );
 		$out = cpm_call( $site, 'lock' );
@@ -1748,6 +1752,202 @@ function cpm_agent_update( $id ) {
 		$log = array_merge( $log, $e instanceof CPM_Agent_Error ? $e->agent_log : array() );
 		cpm_log( $site['label'] . ': agent update stopped: ' . $e->getMessage() );
 		cpm_job_finish( $id, false, 'Stopped: ' . preg_replace( '/^Agent: /', '', $e->getMessage() ), $log );
+		throw $e;
+	}
+}
+
+/* ----------------------------------------------------------------------
+ * Block Content for ClassicPress: a plugin the manager ships in addons/ and
+ * installs on sites that need it. ClassicPress has no block layer, so posts saved
+ * with the block editor render empty and theme.json is never read; the plugin
+ * supplies that. It renders content, not block-theme templates, so block themes
+ * are still flagged as ones ClassicPress can't display.
+ * -------------------------------------------------------------------- */
+
+function cpm_addon_slug() {
+	return 'cp-block-content';
+}
+
+/** Files of the manager's copy (addons/cp-block-content), relative path => contents. */
+function cpm_addon_files() {
+	static $files = null;
+	if ( null === $files ) {
+		$files = array();
+		$dir   = str_replace( '\\', '/', CPM_ROOT . '/addons/' . cpm_addon_slug() );
+		if ( is_dir( $dir ) ) {
+			$it = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $dir, FilesystemIterator::SKIP_DOTS ) );
+			foreach ( $it as $f ) {
+				$rel = str_replace( '\\', '/', substr( $f->getPathname(), strlen( $dir ) + 1 ) );
+				if ( $f->isFile() && ! preg_match( '~(^|/)\.~', $rel ) ) {
+					$files[ $rel ] = (string) file_get_contents( $f->getPathname() );
+				}
+			}
+			ksort( $files, SORT_STRING );
+		}
+	}
+	return $files;
+}
+
+/** Version of the manager's copy, or '' when there is none. */
+function cpm_addon_version() {
+	$files = cpm_addon_files();
+	$main  = isset( $files['cp-block-content.php'] ) ? $files['cp-block-content.php'] : '';
+	return preg_match( '/^[ \t\/*#@]*Version:\s*(\S+)/mi', $main, $m ) ? $m[1] : '';
+}
+
+/**
+ * Installed classic themes (not block themes) that take colors, fonts and sizes from
+ * theme.json or use block patterns, so they need Block Content for ClassicPress to look
+ * right: stylesheet => array( 'name' => theme name, 'what' => 'theme.json' and/or
+ * 'block patterns' ). Block themes are left out: the plugin doesn't render their
+ * templates, so it can't make them display.
+ */
+function cpm_theme_block_needs( array $site ) {
+	$out = array();
+	if ( empty( $site['status']['blocks']['themes'] ) ) {
+		return $out;
+	}
+	foreach ( (array) $site['status']['blocks']['themes'] as $slug => $t ) {
+		if ( ! empty( $t['block'] ) || ( empty( $t['theme_json'] ) && empty( $t['patterns'] ) ) ) {
+			continue;
+		}
+		$what = array();
+		if ( ! empty( $t['theme_json'] ) ) {
+			$what[] = 'theme.json';
+		}
+		if ( ! empty( $t['patterns'] ) ) {
+			$what[] = 'block patterns';
+		}
+		$out[ (string) $slug ] = array( 'name' => (string) $t['name'], 'what' => implode( ' and ', $what ) );
+	}
+	return $out;
+}
+
+/** Whether Block Content for ClassicPress is installed and switched on, from the site's last status. */
+function cpm_addon_active( array $site ) {
+	return ! empty( $site['status']['blocks']['addons'][ cpm_addon_slug() ]['active'] );
+}
+
+/**
+ * What to offer a site for Block Content for ClassicPress, from its last status:
+ * array( 'action' => 'install'|'update'|'activate', 'why' => text, 'have' => version or null,
+ * 'optional' => true when only an inactive theme would need it ) or null when nothing is
+ * needed (or the agent can't do it).
+ */
+function cpm_addon_offer( array $site ) {
+	$st = isset( $site['status'] ) ? $site['status'] : null;
+	if ( ! $st || ! cpm_agent_feature( $site, 'addons' ) || empty( $st['blocks'] ) || 'WordPress' === $st['software'] || '' === cpm_addon_version() ) {
+		return null;
+	}
+	$b    = $st['blocks'];
+	$a    = isset( $b['addons'][ cpm_addon_slug() ] ) ? $b['addons'][ cpm_addon_slug() ] : array( 'version' => null, 'active' => false );
+	$why  = array();
+	if ( ! empty( $b['posts'] ) ) {
+		$one   = 1 === (int) $b['posts'];
+		$why[] = $b['posts'] . ( $one ? ' post or page was' : ' posts or pages were' ) . ' saved with the block editor, and ClassicPress shows ' . ( $one ? 'it' : 'them' ) . ' as empty.';
+	}
+	if ( ! empty( $b['theme_json'] ) ) {
+		$why[] = 'The active theme takes its colors, fonts and sizes from theme.json, which ClassicPress never reads.';
+	}
+	if ( ! empty( $b['patterns'] ) ) {
+		$why[] = 'The active theme has block patterns, which ClassicPress never loads.';
+	}
+	$why  = implode( ' ', $why );
+	$have = $a['version'];
+	if ( $have && version_compare( cpm_addon_version(), $have, '>' ) ) {
+		return array( 'action' => 'update', 'why' => $why, 'have' => $have, 'optional' => false );
+	}
+	if ( '' === $why ) {
+		// Nothing the site shows now needs it, but an installed theme someone might switch to does.
+		$active = array( isset( $st['theme']['name'] ) ? (string) $st['theme']['name'] : '', isset( $st['theme']['parent'] ) ? (string) $st['theme']['parent'] : '' );
+		$needs  = array();
+		foreach ( cpm_theme_block_needs( $site ) as $slug => $t ) {
+			if ( ! in_array( $slug, $active, true ) ) {
+				$needs[] = $t;
+			}
+		}
+		if ( $have || ! $needs ) {
+			return null;
+		}
+		if ( 1 === count( $needs ) ) {
+			$why = 'Not needed for the active theme, but the installed theme ' . $needs[0]['name'] . ' uses ' . $needs[0]['what'] . ', which ClassicPress never loads. If you switch to ' . $needs[0]['name'] . ', it needs this plugin, or its colors, fonts and patterns will be missing.';
+		} else {
+			$list = array();
+			foreach ( $needs as $t ) {
+				$list[] = $t['name'] . ' (' . $t['what'] . ')';
+			}
+			$why = 'Not needed for the active theme, but these installed themes use parts ClassicPress never loads: ' . implode( ', ', $list ) . '. If you switch to one of them, it needs this plugin, or its colors, fonts and patterns will be missing.';
+		}
+		return array( 'action' => 'install', 'why' => $why, 'have' => null, 'optional' => true );
+	}
+	if ( ! $have ) {
+		return array( 'action' => 'install', 'why' => $why, 'have' => null, 'optional' => false );
+	}
+	if ( empty( $a['active'] ) ) {
+		return array( 'action' => 'activate', 'why' => $why, 'have' => $have, 'optional' => false );
+	}
+	return null;
+}
+
+/**
+ * Send the manager's copy of Block Content for ClassicPress to a site and switch it on.
+ * The home and login pages are checked before and after; if the plugin breaks a site
+ * that worked, it is taken out again (or the previous version put back). Returns the log.
+ */
+function cpm_addon_install( $id ) {
+	$sites = cpm_sites();
+	if ( ! isset( $sites[ $id ] ) ) {
+		throw new RuntimeException( 'Unknown site.' );
+	}
+	$site  = $sites[ $id ];
+	$slug  = cpm_addon_slug();
+	$v     = cpm_addon_version();
+	$log   = array();
+	$token = cpm_job_start( $id, 'plugin' );
+	try {
+		if ( ! cpm_agent_feature( $site, 'addons' ) ) {
+			throw new RuntimeException( 'Installing Block Content for ClassicPress from here needs agent 1.3.2 or later on the site. Update the agent first (button under the site\'s name).' );
+		}
+		if ( '' === $v ) {
+			throw new RuntimeException( 'This manager has no copy of Block Content for ClassicPress (addons/' . $slug . ').' );
+		}
+		cpm_job_note( $id, 'Checking that the site works before changing anything.' );
+		$before = cpm_site_health( $site );
+		$files  = array_map( 'base64_encode', cpm_addon_files() );
+		cpm_job_note( $id, 'Sending Block Content for ClassicPress ' . $v . ' (' . count( $files ) . ' files) to the site.', true );
+		$out = cpm_call( $site, 'addon_install', array( 'slug' => $slug, 'files' => $files, 'version' => $v, 'job' => $token ), 300 );
+		$log = $out['log'];
+		$r   = $out['result'];
+		cpm_job_note( $id, 'Checking that the site still loads.' );
+		sleep( 2 ); // let PHP's cache on the host notice the new files
+		$after = cpm_site_health( $site );
+		if ( $after && ! $before ) {
+			cpm_job_note( $id, 'After that, ' . $after . '. Undoing it.', true );
+			try {
+				$undo = $r['backup']
+					? cpm_call( $site, 'plugin_restore', array( 'plugin' => $r['file'] ), 120 )
+					: cpm_call( $site, 'addon_remove', array( 'slug' => $slug ), 120 );
+				$log  = array_merge( $log, $undo['log'] );
+			} catch ( Exception $e ) {
+				$log[] = 'Could not undo it: ' . $e->getMessage() . '. Switch the plugin off under Plugins on the site, or rename wp-content/plugins/' . $slug . ' by FTP.';
+			}
+			$again = cpm_site_health( $site );
+			throw new CPM_Site_Broken( 'Block Content for ClassicPress ' . $v . ' broke the site (' . $after . '), so it was ' . ( $r['backup'] ? 'put back to ' . $r['old'] : 'taken out again' ) . ( $again ? '; the site still has a problem: ' . $again . '.' : ', and the site works again.' ) );
+		}
+		try {
+			cpm_refresh( $id );
+		} catch ( Exception $e ) {
+			$log[] = 'Could not check the site afterwards: ' . $e->getMessage();
+		}
+		foreach ( $log as $line ) {
+			cpm_log( $site['label'] . ': ' . $line );
+		}
+		cpm_job_finish( $id, true, 'Done: Block Content for ClassicPress ' . $v . ' is ' . ( null === $r['old'] ? 'installed' : ( $r['old'] === $v ? 'reinstalled' : 'updated from ' . $r['old'] ) ) . ' and switched on' . ( $after ? '. The site had a problem before, and still has: ' . $after : ', and the site loads.' ), $log );
+		return $log;
+	} catch ( Exception $e ) {
+		$log = array_merge( $log, $e instanceof CPM_Agent_Error ? $e->agent_log : array() );
+		cpm_log( $site['label'] . ': Block Content for ClassicPress: ' . $e->getMessage() );
+		cpm_job_finish( $id, false, ( $e instanceof CPM_Site_Broken ? '' : 'Stopped: ' ) . preg_replace( '/^Agent: /', '', $e->getMessage() ), $log );
 		throw $e;
 	}
 }

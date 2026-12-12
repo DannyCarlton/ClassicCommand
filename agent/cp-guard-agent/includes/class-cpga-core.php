@@ -25,6 +25,8 @@ class CPGA_Core {
 	const GUARD_END    = '// END ClassicPress Guard';
 	const MU_FILE      = 'cp-guard-agent-guard.php';
 	const CP_THEME     = 'the-classicpress-theme'; // ClassicPress's default theme since 2.4, inside every release
+	// Plugins the manager may install from its own copy (folder => main file).
+	const ADDONS       = array( 'cp-block-content' => 'cp-block-content.php' );
 	const KEEP_BACKUPS = 3;
 
 	/** Core files that live in the site root (WordPress and ClassicPress use the same names). */
@@ -270,6 +272,15 @@ class CPGA_Core {
 					isset( $params['expect_cp'] ) ? (string) $params['expect_cp'] : '',
 					isset( $params['job'] ) ? (string) $params['job'] : ''
 				);
+			case 'addon_install':
+				return $this->addon_install(
+					isset( $params['slug'] ) ? (string) $params['slug'] : '',
+					isset( $params['files'] ) ? (array) $params['files'] : array(),
+					isset( $params['version'] ) ? (string) $params['version'] : '',
+					isset( $params['job'] ) ? (string) $params['job'] : ''
+				);
+			case 'addon_remove':
+				return $this->addon_remove( isset( $params['slug'] ) ? (string) $params['slug'] : '' );
 			case 'lock':
 				return $this->lock();
 			case 'unlock':
@@ -481,9 +492,11 @@ class CPGA_Core {
 		$v       = $this->read_version();
 		$opt     = array();
 		$db_err  = null;
+		$blocks  = null;
 		try {
-			$db  = $this->db();
-			$opt = $this->options( $db, array( 'siteurl', 'home', 'db_version', 'blogname', 'template', 'stylesheet' ) );
+			$db     = $this->db();
+			$opt    = $this->options( $db, array( 'siteurl', 'home', 'db_version', 'blogname', 'template', 'stylesheet', 'active_plugins' ) );
+			$blocks = $this->block_report( $db, $opt );
 			$db->close();
 		} catch ( Exception $e ) {
 			$db_err = $e->getMessage();
@@ -493,7 +506,7 @@ class CPGA_Core {
 			'agent'           => self::VERSION,
 			'agent_files'     => self::agent_fingerprint(),
 			// What this agent can do, so the manager doesn't depend on version numbers alone.
-			'features'        => array( 'plugins', 'themes', 'theme_remove', 'theme_install_cp', 'agent_update', 'core_rollback' ),
+			'features'        => array( 'plugins', 'themes', 'theme_remove', 'theme_install_cp', 'addons', 'agent_update', 'core_rollback' ),
 			'php'             => PHP_VERSION,
 			'time'            => time(),
 			'software'        => $v['cp'] ? 'ClassicPress' : 'WordPress',
@@ -509,6 +522,7 @@ class CPGA_Core {
 			'lock'            => $this->lock_report(),
 			'plugin_warnings' => $target_wp ? $this->plugin_warnings( $target_wp ) : array(),
 			'theme'           => $this->theme_report( isset( $opt['stylesheet'] ) ? $opt['stylesheet'] : '', isset( $opt['template'] ) ? $opt['template'] : '' ),
+			'blocks'          => $blocks,
 			'suspects'        => $this->suspects(),
 			'blocked'         => $this->blocked_report(),
 			'guard_log_count' => count( $log ),
@@ -2321,6 +2335,292 @@ class CPGA_Core {
 		$this->guard_log( 'Theme The ClassicPress Theme ' . $ver . ' added from ClassicPress ' . $rel_cp . ' by Classic Command' );
 		$this->note( 'Added The ClassicPress Theme ' . $ver . '. It isn\'t switched on; the site keeps its current theme.' );
 		return $ver;
+	}
+
+	/* ------------------------------------------------------------------
+	 * Block content, and plugins the manager installs from its own copy.
+	 * ---------------------------------------------------------------- */
+
+	/**
+	 * What on the site needs a block layer, which ClassicPress doesn't have: posts and
+	 * pages saved with block-editor markup (they render empty), and an active theme with
+	 * theme.json or a patterns folder. Also which version of Block Content for ClassicPress
+	 * is installed and whether it is switched on. $opt needs template, stylesheet and
+	 * active_plugins.
+	 */
+	private function block_report( mysqli $db, array $opt ) {
+		$prefix = $this->read_config()['prefix'];
+		$posts  = null;
+		$res    = $db->query( "SELECT COUNT(*) FROM `{$prefix}posts` WHERE post_status IN ('publish','private','draft','pending','future') AND post_type NOT IN ('revision','nav_menu_item','customize_changeset','oembed_cache','wp_global_styles') AND post_content LIKE '%<!-- wp:%'" );
+		if ( $res ) {
+			$row   = $res->fetch_row();
+			$posts = (int) $row[0];
+			$res->free();
+		}
+		$theme_json = false;
+		$patterns   = false;
+		foreach ( array_unique( array_filter( array( isset( $opt['stylesheet'] ) ? $opt['stylesheet'] : '', isset( $opt['template'] ) ? $opt['template'] : '' ) ) ) as $t ) {
+			$dir        = $this->content . '/themes/' . basename( $t );
+			$theme_json = $theme_json || is_file( $dir . '/theme.json' );
+			$patterns   = $patterns || (bool) glob( $dir . '/patterns/*.php' );
+		}
+		$active = isset( $opt['active_plugins'] ) ? @unserialize( $opt['active_plugins'], array( 'allowed_classes' => false ) ) : array();
+		$addons = array();
+		foreach ( self::ADDONS as $slug => $main ) {
+			$file           = $this->content . '/plugins/' . $slug . '/' . $main;
+			$head           = is_file( $file ) ? (string) @file_get_contents( $file, false, null, 0, 8192 ) : '';
+			$addons[ $slug ] = array(
+				'version' => preg_match( '/^[ \t\/*#@]*Version:\s*(\S+)/mi', $head, $m ) ? $m[1] : null,
+				'active'  => is_array( $active ) && in_array( $slug . '/' . $main, $active, true ),
+			);
+		}
+		return array(
+			'posts'      => $posts,
+			'theme_json' => $theme_json,
+			'patterns'   => $patterns,
+			'addons'     => $addons,
+			'themes'     => $this->theme_block_needs(),
+		);
+	}
+
+	/**
+	 * Every theme in wp-content/themes: whether it (or its parent) has theme.json or block
+	 * patterns, and whether it is a block theme (HTML templates and no index.php in it or
+	 * its parent). Lets the manager say which inactive themes would need Block Content for
+	 * ClassicPress if someone switched to them. Reads files only.
+	 */
+	private function theme_block_needs() {
+		$base = $this->content . '/themes';
+		$info = array();
+		foreach ( (array) glob( $base . '/*', GLOB_ONLYDIR ) as $dir ) {
+			$css = $dir . '/style.css';
+			if ( ! is_file( $css ) ) {
+				continue;
+			}
+			$head = (string) @file_get_contents( $css, false, null, 0, 8192 );
+			$info[ basename( $dir ) ] = array(
+				'name'     => preg_match( '/^[ \t\/*#@]*Theme Name:\s*(.+)$/mi', $head, $m ) ? trim( preg_replace( '~\s*\*/.*$~', '', $m[1] ) ) : basename( $dir ),
+				'template' => preg_match( '/^[ \t\/*#@]*Template:\s*([A-Za-z0-9._-]+)/mi', $head, $m ) ? $m[1] : '',
+				'json'     => is_file( $dir . '/theme.json' ),
+				'patterns' => (bool) glob( $dir . '/patterns/*.php' ),
+				'php'      => is_file( $dir . '/index.php' ),
+				'html'     => is_file( $dir . '/templates/index.html' ) || is_file( $dir . '/block-templates/index.html' ),
+			);
+		}
+		$out = array();
+		foreach ( $info as $slug => $t ) {
+			$p = ( '' !== $t['template'] && $t['template'] !== $slug && isset( $info[ $t['template'] ] ) ) ? $info[ $t['template'] ] : null;
+			$out[ $slug ] = array(
+				'name'       => $t['name'],
+				'theme_json' => $t['json'] || ( $p && $p['json'] ),
+				'patterns'   => $t['patterns'] || ( $p && $p['patterns'] ),
+				'block'      => ( $t['html'] || ( $p && $p['html'] ) ) && ! $t['php'] && ! ( $p && $p['php'] ),
+			);
+		}
+		return $out;
+	}
+
+	/** Take a plugin out of the active_plugins option. Returns whether it was there. */
+	private function deactivate_in_db( $file ) {
+		$db     = $this->db();
+		$prefix = $this->read_config()['prefix'];
+		$opt    = $this->options( $db, array( 'active_plugins' ) );
+		$list   = isset( $opt['active_plugins'] ) ? @unserialize( $opt['active_plugins'], array( 'allowed_classes' => false ) ) : array();
+		if ( ! is_array( $list ) || ! in_array( $file, $list, true ) ) {
+			$db->close();
+			return false;
+		}
+		$value = serialize( array_values( array_diff( $list, array( $file ) ) ) );
+		$stmt  = $db->prepare( "UPDATE `{$prefix}options` SET option_value = ? WHERE option_name = 'active_plugins'" );
+		$stmt->bind_param( 's', $value );
+		$ok = $stmt->execute();
+		$db->close();
+		return (bool) $ok;
+	}
+
+	private function is_multisite_config() {
+		return (bool) preg_match( "/define\s*\(\s*['\"]MULTISITE['\"]\s*,\s*true/i", (string) @file_get_contents( $this->config_file() ) );
+	}
+
+	/**
+	 * Install or update one of the plugins in ADDONS from files the manager sends (the
+	 * manager's own copy, in the same signed request style as an agent update), then
+	 * switch it on. An existing copy is backed up to wp-content/cpga-data/plugin-backups
+	 * first, in the same form as plugin updates, so plugin_restore puts it back.
+	 * Doesn't load WordPress.
+	 */
+	public function addon_install( $slug, array $files, $version, $job = '' ) {
+		if ( ! isset( self::ADDONS[ $slug ] ) ) {
+			throw new RuntimeException( 'Not a plugin this agent installs: ' . $slug );
+		}
+		if ( $this->is_multisite_config() ) {
+			throw new RuntimeException( 'This is a multisite network; install the plugin from the network admin instead.' );
+		}
+		$main = self::ADDONS[ $slug ];
+		$file = $slug . '/' . $main;
+		$dest = $this->content . '/plugins/' . $slug;
+		@set_time_limit( 0 );
+		$this->ensure_data_dir();
+		$this->progress_start( $job );
+		$stage = $this->content . '/plugins/.cpga-new-' . $slug;
+		$bdir  = null;
+		try {
+			// 1. Check the files before touching anything.
+			$this->note( 'Checking the ' . count( $files ) . ' files sent for ' . $slug . ' ' . $version . '.' );
+			if ( ! preg_match( '/^\d+(\.\d+){1,3}$/', $version ) ) {
+				throw new RuntimeException( 'Not a version number: ' . $version );
+			}
+			$new   = array();
+			$total = 0;
+			foreach ( $files as $rel => $b64 ) {
+				$rel = (string) $rel;
+				if ( ! preg_match( '~^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$~', $rel ) || false !== strpos( $rel, '..' ) ) {
+					throw new RuntimeException( 'Refused a file name: ' . $rel );
+				}
+				$data = base64_decode( (string) $b64, true );
+				if ( false === $data ) {
+					throw new RuntimeException( $rel . ' arrived damaged.' );
+				}
+				$total      += strlen( $data );
+				$new[ $rel ] = $data;
+			}
+			if ( $total > 5000000 ) {
+				throw new RuntimeException( 'The package is larger than this plugin should be.' );
+			}
+			if ( ! isset( $new[ $main ] ) || ! preg_match( '/^[ \t\/*#@]*Version:\s*(\S+)/mi', $new[ $main ], $m ) || $m[1] !== $version ) {
+				throw new RuntimeException( 'The package\'s ' . $main . ' doesn\'t say version ' . $version . '.' );
+			}
+			$name = preg_match( '/^[ \t\/*#@]*Plugin Name:\s*(.+)$/mi', $new[ $main ], $m ) ? trim( $m[1] ) : $slug;
+			if ( ! function_exists( 'token_get_all' ) ) {
+				throw new RuntimeException( 'PHP\'s tokenizer extension is off on this server, so the files can\'t be checked for errors first.' );
+			}
+			foreach ( $new as $rel => $data ) {
+				if ( '.php' === substr( $rel, -4 ) ) {
+					try {
+						token_get_all( $data, TOKEN_PARSE );
+					} catch ( ParseError $e ) {
+						throw new RuntimeException( $rel . ' has a PHP error on line ' . $e->getLine() . ': ' . $e->getMessage() );
+					}
+				}
+			}
+
+			// 2. Write the new copy next to the plugins, under a name WordPress ignores.
+			self::rrmdir( $stage );
+			foreach ( $new as $rel => $data ) {
+				$path = $stage . '/' . $rel;
+				if ( ! is_dir( dirname( $path ) ) && ! @mkdir( dirname( $path ), 0755, true ) ) {
+					throw new RuntimeException( 'Could not create ' . dirname( $path ) );
+				}
+				if ( false === @file_put_contents( $path, $data ) ) {
+					throw new RuntimeException( 'Could not write ' . $rel );
+				}
+				@chmod( $path, 0644 );
+			}
+
+			// 3. Back up the copy that's there, in the form plugin_restore() reads.
+			$old = null;
+			if ( file_exists( $dest ) ) {
+				$head = (string) @file_get_contents( $dest . '/' . $main, false, null, 0, 8192 );
+				$old  = preg_match( '/^[ \t\/*#@]*Version:\s*(\S+)/mi', $head, $m ) ? $m[1] : '?';
+				$bdir = $this->data . '/plugin-backups/' . $slug . '-' . gmdate( 'Ymd-His' );
+				$this->note( 'Backing up ' . $name . ' ' . $old . ' to wp-content/cpga-data/plugin-backups/' . basename( $bdir ) . '.' );
+				if ( ! @mkdir( $bdir, 0750, true ) ) {
+					throw new RuntimeException( 'Could not create ' . $bdir );
+				}
+				self::copy_tree( $dest, $bdir . '/files' );
+				$odb    = $this->db();
+				$o      = $this->options( $odb, array( 'active_plugins' ) );
+				$odb->close();
+				$active = isset( $o['active_plugins'] ) ? @unserialize( $o['active_plugins'], array( 'allowed_classes' => false ) ) : array();
+				file_put_contents( $bdir . '/info.json', json_encode( array(
+					'file'    => $file,
+					'name'    => $name,
+					'version' => $old,
+					'dest'    => $dest,
+					'active'  => is_array( $active ) && in_array( $file, $active, true ),
+					'network' => false,
+					'time'    => time(),
+				), JSON_UNESCAPED_SLASHES ) );
+				$this->prune_plugin_backups( $slug );
+			}
+
+			// 4. Swap it in.
+			$this->note( ( null === $old ? 'Adding ' : 'Replacing ' . $old . ' with ' ) . $name . ' ' . $version . ' in wp-content/plugins/' . $slug . '.' );
+			if ( null !== $old ) {
+				$aside = $dest . '.cpga-old';
+				self::rrmdir( $aside );
+				if ( ! @rename( $dest, $aside ) ) {
+					throw new RuntimeException( 'Could not move the old copy out of the way (a file in it may be open or read-only).' );
+				}
+				if ( ! @rename( $stage, $dest ) ) {
+					@rename( $aside, $dest );
+					throw new RuntimeException( 'Could not move the new copy into place, so the old one was put back.' );
+				}
+				self::rrmdir( $aside );
+			} elseif ( ! @rename( $stage, $dest ) ) {
+				throw new RuntimeException( 'Could not move the new copy into wp-content/plugins.' );
+			}
+			foreach ( array_keys( $new ) as $rel ) {
+				self::forget_compiled( $dest . '/' . $rel );
+			}
+		} catch ( Exception $e ) {
+			self::rrmdir( $stage );
+			$this->progress_finish( false, 'Stopped: ' . $e->getMessage() );
+			throw $e;
+		}
+
+		// 5. Switch it on.
+		$activated = false;
+		try {
+			$activated = $this->activate_in_db( $file );
+			$this->note( $activated ? 'Switched ' . $name . ' on.' : $name . ' was already switched on.' );
+		} catch ( Exception $e ) {
+			$this->note( 'Could not switch ' . $name . ' on (' . $e->getMessage() . '). Switch it on under Plugins on the site.' );
+		}
+		$this->guard_log( 'Plugin ' . $name . ' ' . ( null === $old ? $version . ' added' : 'updated from ' . $old . ' to ' . $version ) . ' by Classic Command' . ( $bdir ? ' (backup ' . basename( $bdir ) . ')' : '' ) );
+		$this->progress_finish( true, 'Finished on the site.' );
+		return array(
+			'name'      => $name,
+			'file'      => $file,
+			'old'       => $old,
+			'new'       => $version,
+			'activated' => $activated,
+			'backup'    => $bdir ? basename( $bdir ) : null,
+		);
+	}
+
+	/**
+	 * Undo a fresh addon_install(): switch the plugin off and move its folder into
+	 * wp-content/cpga-data/plugin-removed (not deleted; kept apart from plugin-backups,
+	 * which plugin_restore() reads). Doesn't load WordPress, so it
+	 * works when the plugin stops the site loading.
+	 */
+	public function addon_remove( $slug ) {
+		if ( ! isset( self::ADDONS[ $slug ] ) ) {
+			throw new RuntimeException( 'Not a plugin this agent installs: ' . $slug );
+		}
+		$file = $slug . '/' . self::ADDONS[ $slug ];
+		$dest = $this->content . '/plugins/' . $slug;
+		$off  = false;
+		try {
+			$off = $this->deactivate_in_db( $file );
+		} catch ( Exception $e ) {
+			$this->note( 'Could not switch it off in the database: ' . $e->getMessage() );
+		}
+		$moved = null;
+		if ( is_dir( $dest ) ) {
+			$this->ensure_data_dir();
+			$moved = $this->data . '/plugin-removed/' . $slug . '-' . gmdate( 'Ymd-His' );
+			if ( ! is_dir( dirname( $moved ) ) ) {
+				@mkdir( dirname( $moved ), 0750, true );
+			}
+			if ( ! @rename( $dest, $moved ) ) {
+				throw new RuntimeException( 'Switched ' . $slug . ' off' . ( $off ? '' : ' (it was already off)' ) . ', but could not move its folder out of wp-content/plugins.' );
+			}
+		}
+		$this->guard_log( 'Plugin ' . $slug . ' removed by Classic Command' . ( $moved ? ' (moved to plugin-removed/' . basename( $moved ) . ')' : '' ) );
+		$this->note( 'Switched ' . $slug . ' off' . ( $moved ? ' and moved it to wp-content/cpga-data/plugin-removed/' . basename( $moved ) : '' ) . '.' );
+		return array( 'deactivated' => $off, 'moved' => $moved ? basename( $moved ) : null );
 	}
 
 	/** Keep the 3 newest backups of each theme. */

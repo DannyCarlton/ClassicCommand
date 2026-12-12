@@ -506,6 +506,13 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 				cpm_flash( 'good', $label . ': removed ' . implode( ', ', $res['removed'] ) . '. Each was moved to wp-content/cpga-data/theme-backups on the site, so it can be put back.', $res['log'] );
 				break;
 
+			case 'addon_install':
+				$log  = cpm_addon_install( $id );
+				$job  = cpm_job( $id );
+				$last = $job ? end( $job['lines'] ) : null;
+				cpm_flash( 'good', $label . ': ' . ( $last ? $last['text'] : 'Block Content for ClassicPress installed.' ), $log );
+				break;
+
 			case 'theme_add_cp':
 				$log  = cpm_theme_add_cp( $id );
 				$job  = cpm_job( $id );
@@ -580,7 +587,7 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 	}
 	if ( $ajax ) {
 		header( 'Content-Type: application/json; charset=utf-8' );
-		echo json_encode( array( 'done' => true, 'error' => $failed, 'job' => in_array( $action, array( 'install', 'plugin_update', 'plugin_update_all', 'theme_update', 'theme_update_all', 'theme_add_cp', 'agent_update', 'manager_update' ), true ) ? cpm_job_report( $id ) : null ) );
+		echo json_encode( array( 'done' => true, 'error' => $failed, 'job' => in_array( $action, array( 'install', 'plugin_update', 'plugin_update_all', 'theme_update', 'theme_update_all', 'theme_add_cp', 'addon_install', 'agent_update', 'manager_update' ), true ) ? cpm_job_report( $id ) : null ) );
 		exit;
 	}
 	cpm_redirect();
@@ -1072,6 +1079,14 @@ ob_start();
 		?>
 		<tr class="details-row">
 			<td colspan="5">
+				<?php $shot = 'https://s0.wordpress.com/mshots/v1/' . rawurlencode( rtrim( (string) $s['url'], '/' ) . '/' ) . '?w=480'; ?>
+				<div class="shotbox">
+					<a href="<?php echo h( $s['url'] ); ?>" target="_blank" rel="noopener" class="shot-link" title="Open the site in a new tab"><img class="shot" data-src="<?php echo h( $shot ); ?>" width="480" height="360" alt="<?php echo h( 'Home page of ' . $s['label'] ); ?>"></a>
+					<div class="small muted">
+						<span class="shot-state">Picture of the home page from WordPress.com&rsquo;s mShots service, which retakes it about once a day.</span>
+						<button type="button" class="btn small shot-refresh">Take a new picture</button>
+					</div>
+				</div>
 				<?php if ( ! empty( $s['convert_blocked'] ) ) : ?>
 					<div class="certbox">
 						<b>The last conversion was undone.</b> <?php echo h( 'On ' . cpm_when( $s['convert_blocked']['time'] ) . ', converting to ClassicPress ' . $s['convert_blocked']['version'] . ' broke the site, so the manager put the old core back. Reason: ' . $s['convert_blocked']['problem'] . '.' ); ?>
@@ -1152,6 +1167,28 @@ ob_start();
 									<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
 									<button class="btn small" name="action" value="plugins">Check plugin updates</button>
 								</form>
+								<?php $offer = cpm_addon_offer( $s ); ?>
+								<?php if ( $offer ) :
+									$ov    = cpm_addon_version();
+									$olbl  = array(
+										'install'  => 'Add Block Content for ClassicPress' . ( ! empty( $offer['optional'] ) ? ' (optional)' : '' ),
+										'update'   => 'Update Block Content for ClassicPress to ' . $ov,
+										'activate' => 'Switch on Block Content for ClassicPress',
+									);
+									$oask  = array(
+										'install'  => 'Add Block Content for ClassicPress ' . $ov . ' to ' . $s['label'] . ' and switch it on?',
+										'update'   => 'Update Block Content for ClassicPress on ' . $s['label'] . ' from ' . $offer['have'] . ' to ' . $ov . '?',
+										'activate' => 'Switch on Block Content for ClassicPress on ' . $s['label'] . '? (This sends the manager\'s copy, ' . $ov . ', and switches it on.)',
+									);
+									$otext = $oask[ $offer['action'] ] . ( '' !== $offer['why'] ? "\n\n" . $offer['why'] : '' )
+										. "\n\nThe plugin renders block-editor content, block patterns and theme.json styles on ClassicPress. It doesn't make block themes display. Nothing in the database changes, so switching it off puts the site back exactly as it was. The home and login pages are checked before and after; if it breaks the site, it is taken out again.";
+									?>
+									<form method="post" class="inline js-job" data-action="addon_install" data-title="<?php echo h( $olbl[ $offer['action'] ] . ' on ' . $s['label'] ); ?>" onsubmit="return confirm(<?php echo h( json_encode( $otext ) ); ?>);">
+										<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
+										<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
+										<button class="btn small" name="action" value="addon_install" title="<?php echo h( '' !== $offer['why'] ? $offer['why'] : 'A newer version is in this manager.' ); ?>"><?php echo h( $olbl[ $offer['action'] ] ); ?></button>
+									</form>
+								<?php endif; ?>
 								<?php if ( $pl && $pl_count['ready'] >= 2 ) : ?>
 									<form method="post" class="inline js-job" data-action="plugin_update_all" data-title="<?php echo h( 'Updating ' . $pl_count['ready'] . ' plugins on ' . $s['label'] ); ?>" onsubmit="return confirm(<?php echo h( json_encode( 'Update all ' . $pl_count['ready'] . ' plugins on ' . $s['label'] . "?\n\nThey are updated one at a time, each backed up first and followed by a check that the site still loads. If one breaks the site, its old version goes back and the rest are left alone. Takes about 10 to 20 seconds per plugin." ) ); ?>);">
 										<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
@@ -1209,7 +1246,9 @@ ob_start();
 							$th_name = $tr['name'];
 						}
 					}
-					$th_fold = $th_ok && $th_rows;
+					$th_fold        = $th_ok && $th_rows;
+					$th_block_needs = cpm_theme_block_needs( $s );
+					$th_addon_on    = cpm_addon_active( $s );
 					?>
 					<<?php echo $th_fold ? 'details' : 'div'; ?> class="plugbox"<?php echo $th_fold ? ' data-fold="themes-' . h( $id ) . '"' : ''; ?>>
 						<<?php echo $th_fold ? 'summary' : 'div'; ?> class="plughead"<?php echo $th_fold ? ' title="Show or hide the list"' : ''; ?>>
@@ -1279,7 +1318,8 @@ ob_start();
 											$block_err = $tr['block'] && ! empty( $tr['error'] );
 											$block_tip = $tr['parent_of_active']
 												? 'Built from HTML templates with no index.php. It works here only as the parent of the active child theme, which supplies the PHP templates. On its own, ClassicPress can\'t display it.'
-												: 'Built from HTML templates with no index.php. ClassicPress can\'t display it: the front end comes out blank.';
+												: 'Built from HTML templates with no index.php. ClassicPress can\'t display it: the front end comes out blank. Block Content for ClassicPress doesn\'t render block templates yet, so installing it won\'t make this theme display.';
+											$th_needs  = isset( $th_block_needs[ $tr['stylesheet'] ] ) && ! $tr['block'] && ! $th_addon_on ? $th_block_needs[ $tr['stylesheet'] ] : null;
 											if ( $block_err ) {
 												$block_tip .= ' ClassicPress counts a theme without index.php as broken (it reports: ' . $tr['error'] . ') and doesn\'t check it for updates.';
 											}
@@ -1287,6 +1327,7 @@ ob_start();
 											<?php if ( $tr['block'] ) : ?><span class="tag<?php echo $tr['parent_of_active'] ? '' : ' bad'; ?>" title="<?php echo h( $block_tip ); ?>">Block theme</span><?php endif; ?>
 											<?php if ( ! empty( $tr['error'] ) && ! $block_err ) : ?><span class="tag bad" title="<?php echo h( 'WordPress reports: ' . $tr['error'] . ' WordPress doesn\'t check broken themes for updates.' ); ?>">WordPress calls it broken</span><?php endif; ?>
 											<?php if ( ! empty( $tr['is_default'] ) ) : ?><span class="tag" title="WordPress switches to this theme if the active theme ever goes missing, so Remove unused keeps it.">Fallback</span><?php endif; ?>
+											<?php if ( $th_needs ) : ?><span class="tag warn" title="<?php echo h( 'This theme uses ' . $th_needs['what'] . ', which ClassicPress never loads. ' . ( $tr['active'] ? 'Its colors, fonts or patterns are missing until Block Content for ClassicPress is installed and switched on (see the Plugins box).' : 'If you switch to it, install Block Content for ClassicPress first (Plugins box), or its colors, fonts or patterns will be missing.' ) ); ?>">Needs Block Content</span><?php endif; ?>
 											<?php if ( ! $used ) : ?><span class="muted small">(not in use)</span><?php endif; ?>
 										</td>
 										<td class="nowrap"><?php echo h( $u ? $tr['version'] . ' → ' . $u['version'] : $tr['version'] ); ?></td>
@@ -1692,6 +1733,7 @@ summary.plughead:focus-visible{outline:2px solid var(--cp-aqua);outline-offset:2
 .tag{display:inline-block;margin-left:6px;padding:0 8px;border-radius:99px;font-size:11px;font-weight:500;line-height:18px;color:var(--cp-violet-2);background:#efe9f4;border:1px solid #ddd2e6;white-space:nowrap}
 .tag.good{color:#fff;background:var(--good);border-color:var(--good)}
 .tag.bad{color:#fff;background:var(--bad);border-color:var(--bad)}
+.tag.warn{color:#fff;background:var(--warn);border-color:var(--warn)}
 .plugtable tr.theme-idle td{opacity:.8}
 .plugtable form{margin:0}
 .nowrap{white-space:nowrap}
@@ -1734,6 +1776,10 @@ dialog.job .panel-hdr{margin:0}
 
 .downbox{border-left:4px solid var(--bad);background:#fcecea;border-radius:0 8px 8px 0;padding:8px 12px;margin-bottom:8px;font-size:13px}
 .downbox .small{margin-top:4px}
+.shotbox{margin:0 0 12px}
+.shotbox .shot-link{display:inline-block;line-height:0;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#f3f1f5}
+.shotbox img.shot{display:block;width:480px;max-width:100%;height:auto;aspect-ratio:4/3}
+.shotbox .small{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:6px;max-width:480px}
 .certbox{border-left:4px solid var(--warn);background:#fdf8ef;border-radius:0 8px 8px 0;padding:8px 12px;margin-bottom:8px;font-size:13px}
 .certbox p{margin:4px 0}
 .certbox dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;margin:6px 0}
@@ -2056,6 +2102,7 @@ function cpm_page_end() {
 			history.pushState({ site: id }, '', location.pathname + (id ? '?site=' + encodeURIComponent(id) : ''));
 		}
 		window.scrollTo(0, 0);
+		if (typeof shotsFor === 'function') { shotsFor(); }
 	};
 	document.addEventListener('click', function (e) {
 		var a = e.target.closest ? e.target.closest('a[data-site]') : null;
@@ -2065,6 +2112,53 @@ function cpm_page_end() {
 		if (q.value) { q.value = ''; q.dispatchEvent(new Event('input')); }
 		showSite(a.getAttribute('data-site'), true);
 	});
+	// Home page pictures (mShots). Loaded only when a site's details are shown. mShots
+	// answers with a placeholder until its picture is ready, and its picture comes back
+	// exactly as wide as asked (480), so anything else is tried again a few times.
+	var shotLoad = function (img, url, tries) {
+		img.onload = function () {
+			var box = img.closest('.shotbox');
+			var state = box ? box.querySelector('.shot-state') : null;
+			if (img.naturalWidth === 480) {
+				if (state) {
+					if (!state.getAttribute('data-text')) { state.setAttribute('data-text', state.textContent); }
+					state.textContent = img.getAttribute('data-busy') ? 'New picture taken at ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) + '.' : state.getAttribute('data-text');
+				}
+				img.removeAttribute('data-busy');
+				return;
+			}
+			if (state && !state.getAttribute('data-text')) { state.setAttribute('data-text', state.textContent); }
+			if (tries < 8) {
+				if (state) { state.textContent = 'mShots is taking the picture…'; }
+				setTimeout(function () { shotLoad(img, img.getAttribute('data-src') + '&_=' + Date.now(), tries + 1); }, 8000);
+			} else if (state) {
+				state.textContent = 'mShots hasn’t returned a picture. It can only reach sites the public internet can reach.';
+				img.removeAttribute('data-busy');
+			}
+		};
+		img.src = url;
+	};
+	var shotsFor = function () {
+		if (!sitesCard || !sitesCard.classList.contains('one-site')) { return; }
+		sitesCard.querySelectorAll('tbody.site-group.sel img.shot[data-src]').forEach(function (img) {
+			if (!img.getAttribute('src')) { shotLoad(img, img.getAttribute('data-src'), 0); }
+		});
+	};
+	document.addEventListener('click', function (e) {
+		var b = e.target.closest ? e.target.closest('.shot-refresh') : null;
+		if (!b) { return; }
+		var img = b.closest('.shotbox').querySelector('img.shot');
+		if (img.getAttribute('data-busy')) { return; }
+		img.setAttribute('data-busy', '1');
+		var state = b.closest('.shotbox').querySelector('.shot-state');
+		if (!state.getAttribute('data-text')) { state.setAttribute('data-text', state.textContent); }
+		state.textContent = 'Asking mShots for a new picture (takes about 15 seconds)…';
+		// requeue=true makes mShots drop its copy and take a new one. It still answers that
+		// request with the old copy, so ask for the picture again once it has had time.
+		new Image().src = img.getAttribute('data-src') + '&requeue=true&_=' + Date.now();
+		setTimeout(function () { shotLoad(img, img.getAttribute('data-src') + '&_=' + Date.now(), 0); }, 15000);
+	});
+	shotsFor();
 	window.addEventListener('popstate', function () {
 		var m = /[?&]site=([^&]*)/.exec(location.search);
 		var w = /[?&]view=([a-z]+)/.exec(location.search);
