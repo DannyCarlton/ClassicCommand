@@ -8,7 +8,7 @@
  * @link    https://github.com/DannyCarlton/ClassicCommand
  */
 
-define( 'CPM_VERSION', '1.3.5' );
+define( 'CPM_VERSION', '1.3.7' );
 define( 'CPM_ROOT', dirname( __DIR__ ) );
 define( 'DAY_SECONDS_CPM', 86400 );
 
@@ -1906,7 +1906,7 @@ function cpm_addon_install( $id ) {
 	$token = cpm_job_start( $id, 'plugin' );
 	try {
 		if ( ! cpm_agent_feature( $site, 'addons' ) ) {
-			throw new RuntimeException( 'Installing Block Content for ClassicPress from here needs agent 1.3.2 or later on the site. Update the agent first (button under the site\'s name).' );
+			throw new RuntimeException( 'Installing Block Content for ClassicPress from here needs agent 1.3.3 or later on the site. Update the agent first (button under the site\'s name).' );
 		}
 		if ( '' === $v ) {
 			throw new RuntimeException( 'This manager has no copy of Block Content for ClassicPress (addons/' . $slug . ').' );

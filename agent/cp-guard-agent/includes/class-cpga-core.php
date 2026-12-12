@@ -20,7 +20,7 @@ class CPGA_Auth_Error extends RuntimeException {}
 
 class CPGA_Core {
 
-	const VERSION      = '1.3.2';
+	const VERSION      = '1.3.3';
 	const GUARD_BEGIN  = '// BEGIN ClassicPress Guard';
 	const GUARD_END    = '// END ClassicPress Guard';
 	const MU_FILE      = 'cp-guard-agent-guard.php';

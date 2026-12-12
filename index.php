@@ -965,7 +965,7 @@ ob_start();
 							$av  = cpm_agent_version();
 							$avl = version_compare( $av, (string) $st['agent'], '!=' ) ? 'Update agent to ' . $av : 'Update agent (' . $av . ', newer files)';
 							?>
-							<form method="post" class="inline js-job agent-up" data-action="agent_update" data-title="<?php echo h( 'Updating the agent on ' . $s['label'] . ' to ' . $av ); ?>" onsubmit="return confirm(<?php echo h( json_encode( $avl . ' on ' . $s['label'] . "?\n\nThe agent checks the new files, backs itself up, swaps them in and makes sure the new version answers. If it doesn't, the old agent goes back on its own. Takes a few seconds." ) ); ?>);">
+							<form method="post" class="inline js-job agent-up" data-action="agent_update" data-title="<?php echo h( 'Updating the agent on ' . $s['label'] . ' to ' . $av ); ?>" data-confirm="<?php echo h( json_encode( $avl . ' on ' . $s['label'] . "?\n\nThe agent checks the new files, backs itself up, swaps them in and makes sure the new version answers. If it doesn't, the old agent goes back on its own. Takes a few seconds." ) ); ?>">
 								<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
 								<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
 								<button class="btn small" name="action" value="agent_update"><?php echo h( $avl ); ?></button>
@@ -1047,7 +1047,7 @@ ob_start();
 					</form>
 				<?php endif; ?>
 				<?php if ( $st && ( $is_wp || $older ) && $release ) : ?>
-					<form method="post" class="js-install" data-title="<?php echo h( ( $is_wp ? 'Converting ' : 'Updating ' ) . $s['label'] . ' to ClassicPress ' . $release['version'] ); ?>" onsubmit="return confirm(<?php echo h( json_encode( ( $is_wp ? 'Convert ' : 'Update ' ) . $s['label'] . ' to ClassicPress ' . $release['version'] . "?\n\nThe agent backs up the database and the current core first, swaps in ClassicPress and runs the database update. The manager then loads the home page and login page: if they worked before and don't now, the old core goes back at once. Otherwise the site is locked. Takes a minute or two; a window shows each step as it happens." ) ); ?>);">
+					<form method="post" class="js-install" data-title="<?php echo h( ( $is_wp ? 'Converting ' : 'Updating ' ) . $s['label'] . ' to ClassicPress ' . $release['version'] ); ?>" data-confirm="<?php echo h( json_encode( ( $is_wp ? 'Convert ' : 'Update ' ) . $s['label'] . ' to ClassicPress ' . $release['version'] . "?\n\nThe agent backs up the database and the current core first, swaps in ClassicPress and runs the database update. The manager then loads the home page and login page: if they worked before and don't now, the old core goes back at once. Otherwise the site is locked. Takes a minute or two; a window shows each step as it happens." ) ); ?>">
 						<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
 						<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
 						<button class="btn small danger" name="action" value="install"><?php echo $is_wp ? 'Convert to ClassicPress ' : 'Update to '; ?><?php echo h( $release['version'] ); ?></button>
@@ -1175,14 +1175,14 @@ ob_start();
 									$otext = $oask[ $offer['action'] ] . ( '' !== $offer['why'] ? "\n\n" . $offer['why'] : '' )
 										. "\n\nThe plugin renders block-editor content, block patterns and theme.json styles on ClassicPress. It doesn't make block themes display. Nothing in the database changes, so switching it off puts the site back exactly as it was. The home and login pages are checked before and after; if it breaks the site, it is taken out again.";
 									?>
-									<form method="post" class="inline js-job" data-action="addon_install" data-title="<?php echo h( $olbl[ $offer['action'] ] . ' on ' . $s['label'] ); ?>" onsubmit="return confirm(<?php echo h( json_encode( $otext ) ); ?>);">
+									<form method="post" class="inline js-job" data-action="addon_install" data-title="<?php echo h( $olbl[ $offer['action'] ] . ' on ' . $s['label'] ); ?>" data-confirm="<?php echo h( json_encode( $otext ) ); ?>">
 										<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
 										<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
 										<button class="btn small" name="action" value="addon_install" title="<?php echo h( '' !== $offer['why'] ? $offer['why'] : 'A newer version is in this manager.' ); ?>"><?php echo h( $olbl[ $offer['action'] ] ); ?></button>
 									</form>
 								<?php endif; ?>
 								<?php if ( $pl && $pl_count['ready'] >= 2 ) : ?>
-									<form method="post" class="inline js-job" data-action="plugin_update_all" data-title="<?php echo h( 'Updating ' . $pl_count['ready'] . ' plugins on ' . $s['label'] ); ?>" onsubmit="return confirm(<?php echo h( json_encode( 'Update all ' . $pl_count['ready'] . ' plugins on ' . $s['label'] . "?\n\nThey are updated one at a time, each backed up first and followed by a check that the site still loads. If one breaks the site, its old version goes back and the rest are left alone. Takes about 10 to 20 seconds per plugin." ) ); ?>);">
+									<form method="post" class="inline js-job" data-action="plugin_update_all" data-title="<?php echo h( 'Updating ' . $pl_count['ready'] . ' plugins on ' . $s['label'] ); ?>" data-confirm="<?php echo h( json_encode( 'Update all ' . $pl_count['ready'] . ' plugins on ' . $s['label'] . "?\n\nThey are updated one at a time, each backed up first and followed by a check that the site still loads. If one breaks the site, its old version goes back and the rest are left alone. Takes about 10 to 20 seconds per plugin." ) ); ?>">
 										<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
 										<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
 										<button class="btn small primary" name="action" value="plugin_update_all">Update all (<?php echo (int) $pl_count['ready']; ?>)</button>
@@ -1270,21 +1270,21 @@ ob_start();
 								}
 								?>
 								<?php if ( cpm_cp_theme_missing( $s ) && cpm_agent_feature( $s, 'theme_install_cp' ) ) : ?>
-									<form method="post" class="inline js-job" data-action="theme_add_cp" data-title="<?php echo h( 'Adding The ClassicPress Theme to ' . $s['label'] ); ?>" onsubmit="return confirm(<?php echo h( json_encode( 'Add The ClassicPress Theme to ' . $s['label'] . "?\n\nIt's ClassicPress's default theme, and the one ClassicPress falls back to if the active theme ever goes missing. This site doesn't have it, because converting from WordPress replaces only the core files.\n\nThe agent takes it from the ClassicPress " . ( $release ? $release['version'] . ' ' : '' ) . "release on GitHub and puts it in wp-content/themes. It isn't switched on: the site keeps its current theme." ) ); ?>);">
+									<form method="post" class="inline js-job" data-action="theme_add_cp" data-title="<?php echo h( 'Adding The ClassicPress Theme to ' . $s['label'] ); ?>" data-confirm="<?php echo h( json_encode( 'Add The ClassicPress Theme to ' . $s['label'] . "?\n\nIt's ClassicPress's default theme, and the one ClassicPress falls back to if the active theme ever goes missing. This site doesn't have it, because converting from WordPress replaces only the core files.\n\nThe agent takes it from the ClassicPress " . ( $release ? $release['version'] . ' ' : '' ) . "release on GitHub and puts it in wp-content/themes. It isn't switched on: the site keeps its current theme." ) ); ?>">
 										<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
 										<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
 										<button class="btn small" name="action" value="theme_add_cp" title="ClassicPress's default and fallback theme is missing on this site">Add The ClassicPress Theme</button>
 									</form>
 								<?php endif; ?>
 								<?php if ( $th_unused ) : ?>
-									<form method="post" class="inline" onsubmit="return confirm(<?php echo h( json_encode( 'Remove ' . count( $th_unused ) . ' unused theme' . ( 1 === count( $th_unused ) ? '' : 's' ) . ' from ' . $s['label'] . "?\n\n" . implode( "\n", $th_unused ) . "\n\nEach is moved to wp-content/cpga-data/theme-backups on the site (3 kept per theme), not deleted. These stay: " . implode( ', ', $th_keep ) . '.' ) ); ?>);">
+									<form method="post" class="inline" data-confirm="<?php echo h( json_encode( 'Remove ' . count( $th_unused ) . ' unused theme' . ( 1 === count( $th_unused ) ? '' : 's' ) . ' from ' . $s['label'] . "?\n\n" . implode( "\n", $th_unused ) . "\n\nEach is moved to wp-content/cpga-data/theme-backups on the site (3 kept per theme), not deleted. These stay: " . implode( ', ', $th_keep ) . '.' ) ); ?>">
 										<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
 										<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
 										<button class="btn small" name="action" value="themes_remove_unused" title="Every theme except the active theme, its parent and WordPress's fallback theme">Remove unused (<?php echo count( $th_unused ); ?>)</button>
 									</form>
 								<?php endif; ?>
 								<?php if ( $th && $th_count['ready'] >= 2 ) : ?>
-									<form method="post" class="inline js-job" data-action="theme_update_all" data-title="<?php echo h( 'Updating ' . $th_count['ready'] . ' themes on ' . $s['label'] ); ?>" onsubmit="return confirm(<?php echo h( json_encode( 'Update all ' . $th_count['ready'] . ' themes on ' . $s['label'] . "?\n\nThey are updated one at a time (parent themes before child themes), each backed up first and followed by a check that the site still loads. If one breaks the site, or turns the theme in use into a block theme, its old version goes back and the rest are left alone." ) ); ?>);">
+									<form method="post" class="inline js-job" data-action="theme_update_all" data-title="<?php echo h( 'Updating ' . $th_count['ready'] . ' themes on ' . $s['label'] ); ?>" data-confirm="<?php echo h( json_encode( 'Update all ' . $th_count['ready'] . ' themes on ' . $s['label'] . "?\n\nThey are updated one at a time (parent themes before child themes), each backed up first and followed by a check that the site still loads. If one breaks the site, or turns the theme in use into a block theme, its old version goes back and the rest are left alone." ) ); ?>">
 										<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
 										<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
 										<button class="btn small primary" name="action" value="theme_update_all">Update all (<?php echo (int) $th_count['ready']; ?>)</button>
@@ -1350,7 +1350,7 @@ ob_start();
 												<?php if ( $kids ) : ?>
 													<span class="muted small" title="<?php echo h( 'Remove ' . implode( ', ', $kids ) . ' first, or use Remove unused to remove them together.' ); ?>">parent of <?php echo h( implode( ', ', $kids ) ); ?></span>
 												<?php else : ?>
-													<form method="post" class="inline" onsubmit="return confirm(<?php echo h( json_encode( 'Remove ' . $tr['name'] . ' from ' . $s['label'] . "?\n\nIt's moved to wp-content/cpga-data/theme-backups on the site, not deleted." . ( ! empty( $tr['is_default'] ) ? "\n\nThis is WordPress's fallback theme: if the active theme ever goes missing, WordPress switches to it. Without it, the site would show a blank page instead." : '' ) ) ); ?>);">
+													<form method="post" class="inline" data-confirm="<?php echo h( json_encode( 'Remove ' . $tr['name'] . ' from ' . $s['label'] . "?\n\nIt's moved to wp-content/cpga-data/theme-backups on the site, not deleted." . ( ! empty( $tr['is_default'] ) ? "\n\nThis is WordPress's fallback theme: if the active theme ever goes missing, WordPress switches to it. Without it, the site would show a blank page instead." : '' ) ) ); ?>">
 														<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
 														<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
 														<input type="hidden" name="theme" value="<?php echo h( $tr['stylesheet'] ); ?>">
@@ -1393,7 +1393,7 @@ ob_start();
 						?>
 						<h4>Trusted certificate</h4>
 						<p class="small pin">Accepted by its key, not by a certificate authority: issued to <?php echo h( $pi['subject'] ); ?> by <?php echo h( $pi['issuer'] ); ?>, valid until <?php echo h( date( 'M j, Y', $pi['valid_to'] ) ); ?><?php echo $pi['valid_to'] < time() ? ' <span class="bad">(expired; still accepted because the key matches)</span>' : ''; ?>. Trusted <?php echo h( cpm_when( $pi['trusted'] ) ); ?>.<br>SHA-256 <span class="mono"><?php echo h( $pi['fingerprint'] ); ?></span></p>
-						<form method="post" onsubmit="return confirm(<?php echo h( json_encode( 'Stop trusting this certificate for ' . $s['label'] . '? Until it has a certificate this computer can verify, checks will stop and the row will offer the certificate for review again.' ) ); ?>);">
+						<form method="post" data-confirm="<?php echo h( json_encode( 'Stop trusting this certificate for ' . $s['label'] . '? Until it has a certificate this computer can verify, checks will stop and the row will offer the certificate for review again.' ) ); ?>">
 							<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
 							<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
 							<button class="btn small ghost" name="action" value="untrust_cert">Stop trusting this certificate</button>
@@ -1405,7 +1405,7 @@ ob_start();
 						<h4>Guard log (newest last)</h4>
 						<pre class="log"><?php echo $st['guard_log_tail'] ? h( implode( "\n", $st['guard_log_tail'] ) ) : 'Empty.'; ?></pre>
 					<?php endif; ?>
-					<form method="post" onsubmit="return confirm(<?php echo h( json_encode( 'Remove ' . $s['label'] . ' from the manager? The agent and its lock stay on the site.' ) ); ?>);">
+					<form method="post" data-confirm="<?php echo h( json_encode( 'Remove ' . $s['label'] . ' from the manager? The agent and its lock stay on the site.' ) ); ?>">
 						<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
 						<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
 						<button class="btn small ghost" name="action" value="remove">Remove from manager</button>
@@ -1749,6 +1749,12 @@ summary.plughead:focus-visible{outline:2px solid var(--cp-aqua);outline-offset:2
 dialog.job{width:min(660px,94vw);padding:0;border:1px solid var(--line-strong);border-radius:var(--radius);box-shadow:0 24px 70px rgba(0,0,0,.5);color:var(--ink);background:var(--card);font-size:14px}
 dialog.job::backdrop{background:rgba(20,8,28,.62)}
 dialog.job .panel-hdr{margin:0}
+dialog.ask{width:min(520px,94vw)}
+dialog.ask form{margin:0}
+dialog.ask h2{font-size:16px;line-height:1.35}
+.ask-body{padding:14px 18px 4px;max-height:52vh;overflow:auto;white-space:pre-line;line-height:1.5;color:#3d3647}
+.ask-body:empty{display:none}
+dialog.ask .job-foot{gap:8px;justify-content:flex-end}
 .job-body{padding:14px 18px 6px;height:min(420px,62vh);overflow:auto}
 .job-steps,.job-steps .sub{list-style:none;margin:0;padding:0}
 .job-steps li{position:relative;padding:4px 0 4px 26px}
@@ -1913,7 +1919,7 @@ label.choice input{display:inline;width:auto;margin:0 8px 0 0;vertical-align:-2p
 				<?php elseif ( ! $v['m_block'] && ( '' === $mr['zip'] || '' === $mr['sig'] ) ) : ?>
 					<div class="ver-note label">That release has no signed package attached, so it can&rsquo;t be installed from here.</div>
 				<?php elseif ( ! $v['m_block'] ) : ?>
-					<form method="post" class="js-job ver-form" data-action="manager_update" data-title="<?php echo h( 'Updating Classic Command to ' . $mr['version'] ); ?>" onsubmit="return confirm(<?php echo h( json_encode( 'Update Classic Command from ' . CPM_VERSION . ' to ' . $mr['version'] . ( $tst ? ' (test release from ' . cpm_update_folder() . ')' : '' ) . "?\n\nThe download is checked against the release key this manager trusts and every PHP file is checked for errors before anything changes. The current files are backed up; config.php and the data folder aren't touched. If the new version doesn't load, the old one goes back. Afterwards, sites offer Update agent if the agent changed." ) ); ?>);">
+					<form method="post" class="js-job ver-form" data-action="manager_update" data-title="<?php echo h( 'Updating Classic Command to ' . $mr['version'] ); ?>" data-confirm="<?php echo h( json_encode( 'Update Classic Command from ' . CPM_VERSION . ' to ' . $mr['version'] . ( $tst ? ' (test release from ' . cpm_update_folder() . ')' : '' ) . "?\n\nThe download is checked against the release key this manager trusts and every PHP file is checked for errors before anything changes. The current files are backed up; config.php and the data folder aren't touched. If the new version doesn't load, the old one goes back. Afterwards, sites offer Update agent if the agent changed." ) ); ?>">
 						<input type="hidden" name="csrf" value="<?php echo h( $v['csrf'] ); ?>">
 						<input type="hidden" name="site" value="manager">
 						<button class="btn small primary" name="action" value="manager_update">Update to <?php echo h( $mr['version'] ); ?></button>
@@ -1972,6 +1978,13 @@ function cpm_page_end() {
 	?>
 	</main>
 </div>
+<dialog id="ask-dialog" class="job ask" aria-labelledby="ask-title">
+	<form method="dialog">
+		<div class="panel-hdr"><h2 id="ask-title">Are you sure?</h2></div>
+		<div class="ask-body" id="ask-text"></div>
+		<div class="job-foot"><button class="btn" value="no" id="ask-no">Cancel</button><button class="btn primary" value="yes" id="ask-yes">OK</button></div>
+	</form>
+</dialog>
 <dialog id="job-dialog" class="job" aria-labelledby="job-title">
 	<div class="panel-hdr"><h2 id="job-title">Working</h2></div>
 	<div class="job-body">
@@ -1983,6 +1996,50 @@ function cpm_page_end() {
 <script>
 (function () {
 	var body = document.body;
+	// Confirmations. A form with data-confirm asks in a popup (not the browser's alert box)
+	// before it is sent. The question is the text up to the first blank line (or the first
+	// "? "); the rest is the explanation. On Yes the form is sent again, through the same
+	// button, so the progress window and the button's name and value still work.
+	var ask = document.getElementById('ask-dialog');
+	document.addEventListener('submit', function (e) {
+		var form = e.target;
+		if (!form.hasAttribute || !form.hasAttribute('data-confirm')) { return; }
+		if (form.cpmConfirmed) { form.cpmConfirmed = false; return; }
+		if (!ask || !ask.showModal) {
+			if (!window.confirm(JSON.parse(form.getAttribute('data-confirm')))) { e.preventDefault(); e.stopImmediatePropagation(); }
+			return;
+		}
+		e.preventDefault();
+		e.stopImmediatePropagation();
+		var text = String(JSON.parse(form.getAttribute('data-confirm')));
+		var blank = String.fromCharCode(10, 10), cut = text.indexOf(blank), head = text, rest = '';
+		if (cut > 0) { head = text.slice(0, cut); rest = text.slice(cut + 2); } else {
+			cut = text.indexOf('? ');
+			if (cut > 0) { head = text.slice(0, cut + 1); rest = text.slice(cut + 2); }
+		}
+		var by = e.submitter || form.querySelector('button:not([type=button]),input[type=submit]');
+		var yes = document.getElementById('ask-yes');
+		var label = by ? String(by.innerText || by.value || '').trim() : '';
+		if (label.slice(-11) === ' (optional)') { label = label.slice(0, -11); }
+		document.getElementById('ask-title').textContent = head;
+		document.getElementById('ask-text').textContent = rest.trim();
+		yes.textContent = label && label.length <= 40 ? label : 'OK';
+		yes.className = 'btn ' + ((by && by.classList.contains('danger')) || /^(Remove|Stop trusting|Convert) /.test(text) ? 'danger' : 'primary');
+		ask.returnValue = '';
+		ask.onclose = function () {
+			if (ask.returnValue !== 'yes') { return; }
+			form.cpmConfirmed = true;
+			if (form.requestSubmit) { form.requestSubmit(by && by.form === form ? by : undefined); return; }
+			if (by && by.name) {
+				var keep = document.createElement('input');
+				keep.type = 'hidden'; keep.name = by.name; keep.value = by.value;
+				form.appendChild(keep);
+			}
+			form.submit();
+		};
+		ask.showModal();
+		document.getElementById('ask-no').focus();
+	}, true);
 	var toggle = document.getElementById('side-toggle');
 	var small = function () { return window.matchMedia('(max-width: 900px)').matches; };
 	toggle.addEventListener('click', function () {
@@ -2090,7 +2147,18 @@ function cpm_page_end() {
 			history.pushState({ site: id }, '', location.pathname + (id ? '?site=' + encodeURIComponent(id) : ''));
 		}
 		window.scrollTo(0, 0);
+		navShow(true);
 	};
+	// Keep the selected site in view in the sidebar's scrolling list.
+	var navShow = function (smooth) {
+		if (!siteNav) { return; }
+		var a = siteNav.querySelector('a.active[data-site]');
+		if (!a) { return; }
+		var r = a.getBoundingClientRect(), n = siteNav.getBoundingClientRect(), by = 0;
+		if (r.top < n.top) { by = r.top - n.top - 6; } else if (r.bottom > n.bottom) { by = r.bottom - n.bottom + 6; }
+		if (by) { siteNav.scrollBy({ top: by, behavior: smooth ? 'smooth' : 'auto' }); }
+	};
+	navShow(false);
 	document.addEventListener('click', function (e) {
 		var a = e.target.closest ? e.target.closest('a[data-site]') : null;
 		if (!a || !sitesCard || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) { return; }
