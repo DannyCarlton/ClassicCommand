@@ -22,6 +22,7 @@ class CPM_Site_Broken extends RuntimeException {}
 
 require_once __DIR__ . '/store.php';
 require_once __DIR__ . '/update.php';
+require_once __DIR__ . '/passkeys.php';
 
 /* ----------------------------------------------------------------------
  * Configuration
@@ -42,6 +43,8 @@ function cpm_config_defaults() {
 		'alert_from'    => '',
 		'network'       => 'auto',
 		'update_repo'   => 'DannyCarlton/ClassicCommand',
+		'passkey_domain' => '',
+		'password_login' => null,
 	);
 }
 

@@ -62,4 +62,14 @@ return array(
 	// test-install sets this on the test copy it makes; builds made with build --as land
 	// there. Signatures are checked exactly as for GitHub. Leave empty on a real manager.
 	'update_source' => '',
+
+	// Passkeys belong to one domain. Empty: the address the manager is opened at. A parent
+	// domain (for example 'example.com') lets one passkey work on example.com and every
+	// manager under it, such as manager.example.com. Each manager still keeps its own list.
+	'passkey_domain' => '',
+
+	// true forces password login on, even if it was turned off on the Login and passkeys
+	// page. This is the way back in after losing every passkey: add the line, log in with
+	// the password, add a new passkey, then remove the line.
+	'password_login' => null,
 ); 

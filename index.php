@@ -267,24 +267,103 @@ if ( isset( $_GET['logout'] ) ) {
 }
 
 if ( empty( $_SESSION['auth'] ) ) {
-	$bad = false;
-	if ( 'POST' === $_SERVER['REQUEST_METHOD'] && isset( $_POST['password'] ) ) {
-		if ( password_verify( $_POST['password'], cpm_config( 'password_hash' ) ) ) {
+	// Passkey login: the page asks for a challenge, the browser signs it, the page sends the answer.
+	if ( isset( $_GET['passkey'] ) ) {
+		header( 'Content-Type: application/json; charset=utf-8' );
+		try {
+			$pk_why = cpm_pk_unavailable();
+			if ( '' !== $pk_why ) {
+				throw new RuntimeException( $pk_why );
+			}
+			if ( 'options' === $_GET['passkey'] ) {
+				echo json_encode( cpm_pk_request_options() );
+				exit;
+			}
+			if ( 'login' !== $_GET['passkey'] || 'POST' !== $_SERVER['REQUEST_METHOD'] ) {
+				throw new RuntimeException( 'Unknown passkey request.' );
+			}
+			$pk_name = cpm_pk_login( $_POST );
 			session_regenerate_id( true );
-			$_SESSION['auth'] = true;
+			$_SESSION['auth']     = true;
+			$_SESSION['auth_via'] = 'passkey';
+			cpm_log( 'Logged in with the passkey "' . $pk_name . '"' );
+			echo json_encode( array( 'ok' => true ) );
+		} catch ( Exception $e ) {
+			sleep( 1 );
+			echo json_encode( array( 'error' => $e->getMessage() ) );
+		}
+		exit;
+	}
+	$bad   = false;
+	$pw_ok = cpm_password_login_allowed();
+	if ( 'POST' === $_SERVER['REQUEST_METHOD'] && isset( $_POST['password'] ) ) {
+		if ( $pw_ok && password_verify( $_POST['password'], cpm_config( 'password_hash' ) ) ) {
+			session_regenerate_id( true );
+			$_SESSION['auth']     = true;
+			$_SESSION['auth_via'] = 'password';
 			cpm_redirect();
 		}
 		sleep( 2 );
 		$bad = true;
 	}
+	$pk_why  = cpm_pk_unavailable();
+	$pk_here = cpm_pk_creds_here();
+	$pk_rps  = array();
+	foreach ( cpm_pk_data()['creds'] as $c ) {
+		$pk_rps[ $c['rp'] ] = true;
+	}
 	cpm_page_start( 'Log in' );
 	?>
 	<form method="post" class="card narrow">
 		<h2>Log in</h2>
-		<?php if ( $bad ) : ?><p class="bad">Wrong password.</p><?php endif; ?>
-		<label>Password <input type="password" name="password" autofocus required autocomplete="current-password"></label>
-		<button class="btn primary">Log in</button>
+		<?php if ( $bad ) : ?><p class="bad"><?php echo $pw_ok ? 'Wrong password.' : 'Password login is turned off. Use a passkey.'; ?></p><?php endif; ?>
+		<?php if ( $pw_ok ) : ?>
+			<label>Password <input type="password" name="password" autofocus required autocomplete="current-password"></label>
+			<button class="btn primary">Log in</button>
+		<?php endif; ?>
+		<?php if ( '' === $pk_why && $pk_here ) : ?>
+			<button type="button" class="btn<?php echo $pw_ok ? '' : ' primary'; ?> pk-login" id="pk-login">Log in with a passkey</button>
+			<p class="small bad" id="pk-msg" role="alert" hidden></p>
+		<?php elseif ( ! $pw_ok ) : ?>
+			<p class="bad small"><?php echo h( 'Password login is turned off, and no passkey can be used here. ' . ( '' !== $pk_why ? $pk_why : 'This manager has passkeys for ' . implode( ', ', array_keys( $pk_rps ) ) . ', not for ' . cpm_pk_host() . '.' ) . ' Open the manager at the address your passkeys belong to.' ); ?></p>
+		<?php endif; ?>
+		<?php if ( ! $pw_ok ) : ?>
+			<p class="small muted">Lost every passkey? On the server, open config.php in the manager's folder and add the line <span class="mono">'password_login' =&gt; true,</span> just above its last line (the line above it must end with a comma). Then log in with your password, add a new passkey on the Login and passkeys page, and remove that line again.</p>
+		<?php endif; ?>
 	</form>
+	<?php if ( '' === $pk_why && $pk_here ) : ?>
+	<script>
+	(function () {
+		<?php echo cpm_pk_js(); ?>
+		var b = document.getElementById('pk-login'), msg = document.getElementById('pk-msg');
+		var say = function (t) { msg.textContent = t; msg.hidden = false; };
+		if (!window.PublicKeyCredential || !navigator.credentials) { b.disabled = true; say('This browser can not use passkeys.'); return; }
+		b.addEventListener('click', function () {
+			msg.hidden = true;
+			b.disabled = true;
+			fetch('?passkey=options', { credentials: 'same-origin' }).then(function (r) { return r.json(); }).then(function (o) {
+				if (o.error) { throw new Error(o.error); }
+				o.challenge = pkDec(o.challenge);
+				return navigator.credentials.get({ publicKey: o });
+			}).then(function (c) {
+				var f = new FormData();
+				f.append('id', pkEnc(c.rawId));
+				f.append('client', pkEnc(c.response.clientDataJSON));
+				f.append('auth', pkEnc(c.response.authenticatorData));
+				f.append('sig', pkEnc(c.response.signature));
+				if (c.response.userHandle) { f.append('user', pkEnc(c.response.userHandle)); }
+				return fetch('?passkey=login', { method: 'POST', body: f, credentials: 'same-origin' }).then(function (r) { return r.json(); });
+			}).then(function (r) {
+				if (r.error) { throw new Error(r.error); }
+				location.replace(location.pathname + location.search);
+			}).catch(function (e) {
+				b.disabled = false;
+				say(pkWhy(e));
+			});
+		});
+	})();
+	</script>
+	<?php endif; ?>
 	<?php
 	cpm_page_end();
 	exit;
@@ -318,6 +397,37 @@ if ( isset( $_GET['download'] ) && 'agent' === $_GET['download'] ) {
 		cpm_flash( 'bad', $e->getMessage() );
 		cpm_redirect();
 	}
+}
+
+/* ----------------------------------------------------------------------
+ * Adding a passkey (the Login and passkeys page asks for options, then sends the new key)
+ * -------------------------------------------------------------------- */
+
+if ( isset( $_GET['passkey'] ) ) {
+	header( 'Content-Type: application/json; charset=utf-8' );
+	try {
+		if ( 'POST' !== $_SERVER['REQUEST_METHOD'] || ! isset( $_POST['csrf'] ) || ! hash_equals( cpm_csrf(), (string) $_POST['csrf'] ) ) {
+			throw new RuntimeException( 'The page expired. Reload it and try again.' );
+		}
+		$pk_why = cpm_pk_unavailable();
+		if ( '' !== $pk_why ) {
+			throw new RuntimeException( $pk_why );
+		}
+		if ( 'reg_options' === $_GET['passkey'] ) {
+			echo json_encode( cpm_pk_creation_options() );
+			exit;
+		}
+		if ( 'reg_finish' !== $_GET['passkey'] ) {
+			throw new RuntimeException( 'Unknown passkey request.' );
+		}
+		$pk_name = cpm_pk_register( $_POST );
+		cpm_log( 'Passkey added: "' . $pk_name . '" for ' . cpm_pk_rp_id() );
+		cpm_flash( 'good', 'Passkey "' . $pk_name . '" added. Log out and log in with it to be sure it works.' );
+		echo json_encode( array( 'ok' => true ) );
+	} catch ( Exception $e ) {
+		echo json_encode( array( 'error' => $e->getMessage() ) );
+	}
+	exit;
 }
 
 /* ----------------------------------------------------------------------
@@ -443,6 +553,30 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 					}
 				}
 				cpm_flash( 'good', 'Settings saved and sent to ' . count( $sites ) . ' site(s).', $lines );
+				break;
+
+			case 'passkey_remove':
+				$pk_name = cpm_pk_remove( isset( $_POST['passkey'] ) ? (string) $_POST['passkey'] : '' );
+				cpm_log( 'Passkey removed: "' . $pk_name . '"' );
+				cpm_flash( 'good', 'Passkey "' . $pk_name . '" removed.' . ( cpm_pk_data()['creds'] ? '' : ' It was the last one, so password login is on again.' ) );
+				break;
+
+			case 'password_off':
+				if ( ! cpm_pk_creds_here() ) {
+					throw new RuntimeException( 'Add a passkey for ' . cpm_pk_rp_id() . ' first.' );
+				}
+				if ( empty( $_SESSION['auth_via'] ) || 'passkey' !== $_SESSION['auth_via'] ) {
+					throw new RuntimeException( 'Log out and log in with a passkey first, so you know one works. Then turn off password login.' );
+				}
+				cpm_pk_set_password_off( true );
+				cpm_log( 'Password login turned off' );
+				cpm_flash( 'good', 'Password login is off. Only passkeys can log in now.' . ( cpm_pk_password_forced() ? " (config.php still forces it on with 'password_login' => true; remove that line for this to take effect.)" : '' ) );
+				break;
+
+			case 'password_on':
+				cpm_pk_set_password_off( false );
+				cpm_log( 'Password login turned back on' );
+				cpm_flash( 'good', 'Password login is on again.' );
 				break;
 
 			case 'plugins':
@@ -689,6 +823,7 @@ $views = array(
 	'where'      => array( 'Where this manager runs', 'server' ),
 	'add'        => array( 'Add a site', 'add' ),
 	'protection' => array( 'Protection settings', 'shield' ),
+	'login'      => array( 'Login and passkeys', 'key' ),
 	'log'        => array( 'Manager log', 'log' ),
 );
 $view = ( ! $selected && isset( $_GET['view'] ) && is_string( $_GET['view'] ) && isset( $views[ $_GET['view'] ] ) ) ? $_GET['view'] : 'sites';
@@ -759,6 +894,12 @@ cpm_page_start( $views[ $view ][0], array( 'shell' => true, 'alerts' => $count['
 		<?php if ( 'where' === $v ) : ?>
 			<?php if ( $where_text ) : ?><span class="chip"><?php echo h( $where_text ); ?></span><?php endif; ?>
 			<span class="chip <?php echo $check_ok ? 'good' : 'bad'; ?>">scheduled check <?php echo h( $check_text ); ?></span>
+		<?php elseif ( 'login' === $v ) :
+			$pk_n = count( cpm_pk_data()['creds'] );
+			$pw_l = cpm_password_login_allowed();
+			?>
+			<span class="chip <?php echo $pk_n ? 'good' : ''; ?>"><?php echo $pk_n; ?> passkey<?php echo 1 === $pk_n ? '' : 's'; ?></span>
+			<span class="chip <?php echo $pw_l ? '' : 'good'; ?>">password login: <?php echo $pw_l ? 'on' : 'off'; ?></span>
 		<?php elseif ( 'protection' === $v ) : ?>
 			<span class="chip">blocked plugins: <?php echo h( $settings['blocked_plugins'] ? implode( ', ', $settings['blocked_plugins'] ) : 'none' ); ?></span>
 			<span class="chip <?php echo $settings['auto_reconvert'] ? 'good' : ''; ?>">auto-convert back: <?php echo $settings['auto_reconvert'] ? 'on' : 'off'; ?></span>
@@ -854,7 +995,7 @@ ob_start();
 			<ul class="small">
 				<?php if ( ! $https && $docker ) : ?><li class="bad">This page isn't using HTTPS, so your password and site keys cross the internet unencrypted. Put an HTTPS reverse proxy (Caddy, Traefik, nginx) in front of the container and set CPM_BEHIND_PROXY to "1" before adding sites.</li>
 				<?php elseif ( ! $https ) : ?><li class="bad">This page isn't using HTTPS, so your password and site keys cross the internet unencrypted. Turn on HTTPS before adding sites.</li><?php endif; ?>
-				<li>This login page guards the keys to every site. Use a long password, and consider a second lock: the folder protected with .htpasswd, or access limited to your IP address.</li>
+				<li>This login page guards the keys to every site. Log in with a passkey (Login and passkeys) or a long password, and consider a second lock: the folder protected with .htpasswd, or access limited to your IP address.</li>
 				<li>Don't run it on the same hosting account as the sites it manages: anything that reaches that account (including the host's own tools) reaches the manager and its keys too.</li>
 				<?php if ( ! $docker ) : ?><li>Keep data_dir outside the web root if the host allows it.</li><?php endif; ?>
 			</ul>
@@ -863,7 +1004,6 @@ ob_start();
 			<h4>Could be added (not built yet)</h4>
 			<ul class="small">
 				<li>Instant alerts: agents report to the manager the moment something happens, instead of waiting for the next check (only possible when sites can reach the manager).</li>
-				<li>Two-factor login.</li>
 				<li>Phone push or SMTP email alerts.</li>
 			</ul>
 		</div>
@@ -905,6 +1045,120 @@ ob_start();
 			<b>Auto-convert back</b>: when the scheduled check finds a locked site turned into WordPress, convert it back to ClassicPress right away (backup first; at most one try per site per hour).</label>
 		<button class="btn primary" name="action" value="settings">Save and send to all sites</button>
 	</form>
+</section>
+
+<section class="card view" id="login" data-view="login"<?php echo $hide( 'login' ); ?>>
+<?php
+$pk_why   = cpm_pk_unavailable();
+$pk_all   = cpm_pk_data()['creds'];
+$pk_here  = cpm_pk_creds_here();
+$pk_rp    = cpm_pk_rp_id();
+$pk_off   = cpm_pk_password_switched_off();
+$pk_force = cpm_pk_password_forced();
+$pk_via   = isset( $_SESSION['auth_via'] ) ? $_SESSION['auth_via'] : '';
+$pk_fix   = "On the server, open config.php in the manager's folder (" . CPM_ROOT . ") and add this line just above its last line (the line above it must end with a comma):" . chr( 10 ) . chr( 10 ) . "'password_login' => true," . chr( 10 ) . chr( 10 ) . 'Log in with your password, add a new passkey here, then remove that line again.';
+?>
+	<h3>Passkeys</h3>
+	<p class="small muted">A passkey logs you in with your device's fingerprint, face, PIN or security key instead of a password. It can't be guessed or phished, and the manager keeps only its public key. Passkeys made here belong to <b><?php echo h( $pk_rp ); ?></b><?php echo $pk_rp !== cpm_pk_host() ? ' (set by passkey_domain in config.php), so they also work on its other addresses' : '. To use one passkey on several addresses under one domain, set passkey_domain in config.php (see config.sample.php)'; ?>.</p>
+	<?php if ( '' !== $pk_why ) : ?><p class="bad small"><?php echo h( $pk_why ); ?></p><?php endif; ?>
+	<?php if ( $pk_all ) : ?>
+		<table class="pk-table">
+			<tr><th>Name</th><th>Added</th><th>Last used</th><th></th></tr>
+			<?php foreach ( $pk_all as $pk_id => $pk ) : ?>
+				<tr>
+					<td><b><?php echo h( $pk['name'] ); ?></b><?php if ( $pk['rp'] !== $pk_rp ) : ?> <span class="muted small">(for <?php echo h( $pk['rp'] ); ?>)</span><?php endif; ?></td>
+					<td class="small"><?php echo h( cpm_when( $pk['created'] ) ); ?></td>
+					<td class="small"><?php echo $pk['used'] ? h( cpm_when( $pk['used'] ) ) : 'never'; ?></td>
+					<td class="right">
+						<form method="post" data-confirm="<?php echo h( json_encode( 'Remove the passkey "' . $pk['name'] . '"?' . chr( 10 ) . chr( 10 ) . ( 1 === count( $pk_all ) ? 'It is the last one, so password login comes back on.' : 'It will no longer log in here. The passkey stays on your device until you delete it there.' ) ) ); ?>">
+							<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
+							<input type="hidden" name="passkey" value="<?php echo h( $pk_id ); ?>">
+							<button class="btn small ghost" name="action" value="passkey_remove">Remove</button>
+						</form>
+					</td>
+				</tr>
+			<?php endforeach; ?>
+		</table>
+	<?php else : ?>
+		<p class="muted">No passkeys yet.</p>
+	<?php endif; ?>
+	<?php if ( '' === $pk_why ) : ?>
+		<div class="pk-add">
+			<label>Name for the new passkey <input id="pk-name" maxlength="60" placeholder="for example: laptop fingerprint" autocomplete="off"></label>
+			<button type="button" class="btn primary" id="pk-add">Add a passkey</button>
+		</div>
+		<p class="small" id="pk-msg" role="status" hidden></p>
+	<?php endif; ?>
+
+	<h3>Password login</h3>
+	<?php if ( $pk_force ) : ?>
+		<p><b>On</b>, because config.php has <span class="mono">'password_login' =&gt; true</span>. <?php echo $pk_off ? 'Without that line it would be off. Either add a new passkey and remove the line (only passkeys will log in), or turn password login back on here and then remove the line.' : 'Remove that line once you no longer need it.'; ?></p>
+		<?php if ( $pk_off ) : ?>
+			<form method="post">
+				<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
+				<button class="btn small" name="action" value="password_on">Turn password login back on</button>
+			</form>
+		<?php endif; ?>
+	<?php elseif ( $pk_off ) : ?>
+		<p><b>Off.</b> Only passkeys can log in.</p>
+		<form method="post">
+			<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
+			<button class="btn small" name="action" value="password_on">Turn password login back on</button>
+		</form>
+	<?php else : ?>
+		<p><b>On.</b> The login page takes your password<?php echo $pk_here ? ' or a passkey' : ''; ?>.</p>
+		<?php if ( ! $pk_here ) : ?>
+			<p class="small muted">To turn it off, add a passkey first.</p>
+		<?php elseif ( 'passkey' !== $pk_via ) : ?>
+			<p class="small muted">To turn it off, log out and log in with a passkey first, so you know one works.</p>
+		<?php else : ?>
+			<form method="post" data-confirm="<?php echo h( json_encode( 'Turn off password login?' . chr( 10 ) . chr( 10 ) . "After this, only passkeys can log in. Keep at least two (on two devices, or a synced passkey and a security key), so losing one device doesn't lock you out." . chr( 10 ) . chr( 10 ) . 'If you ever lose every passkey: ' . $pk_fix ) ); ?>">
+				<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
+				<button class="btn small danger" name="action" value="password_off">Turn off password login</button>
+			</form>
+		<?php endif; ?>
+	<?php endif; ?>
+	<?php if ( $pk_all ) : ?>
+		<div class="certbox pk-lost">
+			<b>If you lose every passkey</b>
+			<p class="small" style="white-space:pre-line"><?php echo h( $pk_fix . ' Running setup again (rename config.php and open the manager) also turns password login back on, with a new password.' ); ?></p>
+		</div>
+	<?php endif; ?>
+	<?php if ( '' === $pk_why ) : ?>
+	<script>
+	(function () {
+		<?php echo cpm_pk_js(); ?>
+		var b = document.getElementById('pk-add'), msg = document.getElementById('pk-msg');
+		var say = function (t, bad) { msg.textContent = t; msg.className = 'small ' + (bad ? 'bad' : 'muted'); msg.hidden = false; };
+		if (!window.PublicKeyCredential || !navigator.credentials) { b.disabled = true; say('This browser can not make passkeys.', true); return; }
+		var post = function (what, data) {
+			var f = new FormData();
+			f.append('csrf', <?php echo json_encode( $csrf ); ?>);
+			Object.keys(data || {}).forEach(function (k) { f.append(k, data[k]); });
+			return fetch('?passkey=' + what, { method: 'POST', body: f, credentials: 'same-origin' }).then(function (r) { return r.json(); });
+		};
+		b.addEventListener('click', function () {
+			b.disabled = true;
+			say('Follow your browser or device to make the passkey.', false);
+			post('reg_options').then(function (o) {
+				if (o.error) { throw new Error(o.error); }
+				o.challenge = pkDec(o.challenge);
+				o.user.id = pkDec(o.user.id);
+				o.excludeCredentials = o.excludeCredentials.map(function (c) { return { type: c.type, id: pkDec(c.id) }; });
+				return navigator.credentials.create({ publicKey: o });
+			}).then(function (c) {
+				return post('reg_finish', { id: pkEnc(c.rawId), client: pkEnc(c.response.clientDataJSON), attestation: pkEnc(c.response.attestationObject), name: document.getElementById('pk-name').value });
+			}).then(function (r) {
+				if (r.error) { throw new Error(r.error); }
+				location.reload();
+			}).catch(function (e) {
+				b.disabled = false;
+				say(pkWhy(e), true);
+			});
+		});
+	})();
+	</script>
+	<?php endif; ?>
 </section>
 
 <?php $cpm_panels = ob_get_clean(); ?>
@@ -1459,6 +1713,7 @@ function cpm_icon( $name ) {
 		'refresh'  => '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4.2h-4.2"/>',
 		'search'   => '<circle cx="10.8" cy="10.8" r="6.3"/><path d="m15.5 15.5 4 4"/>',
 		'toggle'   => '<path d="M14.5 6.5 9 12l5.5 5.5"/>',
+		'key'      => '<circle cx="8" cy="15.5" r="4.5"/><path d="m11.3 12.2 8.2-8.2M16.2 7.3l2.6 2.6M13.9 9.6l2 2"/>',
 		'tag'      => '<path d="M3.5 12.2V4.5a1 1 0 0 1 1-1h7.7l8.3 8.3a1.4 1.4 0 0 1 0 2l-6.2 6.2a1.4 1.4 0 0 1-2 0z"/><circle cx="8" cy="8" r="1.3"/>',
 	);
 	return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
@@ -1774,6 +2029,17 @@ dialog.ask .job-foot{gap:8px;justify-content:flex-end}
 
 .downbox{border-left:4px solid var(--bad);background:#fcecea;border-radius:0 8px 8px 0;padding:8px 12px;margin-bottom:8px;font-size:13px}
 .downbox .small{margin-top:4px}
+.pk-table{width:100%;border-collapse:collapse;margin:8px 0 14px}
+.pk-table th{text-align:left;font-size:12px;font-weight:500;color:var(--muted);padding:4px 8px}
+.pk-table td{padding:8px;border-top:1px solid var(--line);vertical-align:middle}
+.pk-table td.right{text-align:right}
+.pk-table form{margin:0}
+.pk-add{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px 10px;margin:6px 0}
+.pk-add label{flex:1 1 260px;margin:0}
+#login h3{margin:18px 0 6px}
+#login h3:first-child{margin-top:0}
+.pk-lost{margin-top:16px}
+.pk-lost p{margin:4px 0 0}
 .certbox{border-left:4px solid var(--warn);background:#fdf8ef;border-radius:0 8px 8px 0;padding:8px 12px;margin-bottom:8px;font-size:13px}
 .certbox p{margin:4px 0}
 .certbox dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;margin:6px 0}
@@ -1940,6 +2206,7 @@ label.choice input{display:inline;width:auto;margin:0 8px 0 0;vertical-align:-2p
 			'where'      => array( 'server', 'Where this runs', 'Where this manager runs' ),
 			'add'        => array( 'add', 'Add a site', 'Add a site' ),
 			'protection' => array( 'shield', 'Protection settings', 'Protection settings' ),
+			'login'      => array( 'key', 'Login and passkeys', 'Login and passkeys' ),
 			'log'        => array( 'log', 'Manager log', 'Manager log' ),
 		);
 		foreach ( $nav_items as $nv => $ni ) :

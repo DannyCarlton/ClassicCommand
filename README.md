@@ -103,7 +103,7 @@ The manager only ever starts connections to your sites, so it can run on a compu
 | | Private network (home/office computer) | Public server |
 |---|---|---|
 | Managing live sites | Yes: commands go out from here | Yes |
-| Exposure | No login page on the internet | The login page guards keys to every site: needs HTTPS, a long password, ideally a second lock (`.htpasswd` or an IP limit) |
+| Exposure | No login page on the internet | The login page guards keys to every site: needs HTTPS, a passkey or a long password, ideally a second lock (`.htpasswd` or an IP limit) |
 | Checks and Auto-convert back | Only while the computer is on and the scheduled check runs | Around the clock |
 | How fast problems are found | At the next scheduled check (up to 15 minutes) | Same today; instant agent reports would become possible (not built yet) |
 | Access away from home | Needs a VPN or remote desktop | From anywhere |
@@ -134,6 +134,25 @@ Possible additions, not built yet: phone push or SMTP email alerts (work from ei
 3. HTTPS certificates need no setup. If PHP can't check certificates by itself (common on Windows with XAMPP), the manager uses the certificate list that comes with it. Local test sites with mkcert or self-signed certificates are trusted with one click: see [HTTPS certificates](#https-certificates).
 
 To change the password or storage later, rename `config.php` and open the manager again. Stored data is kept, and setup can copy file data into a database.
+
+## Logging in with a passkey
+
+A passkey logs you in with your device's fingerprint, face, PIN or security key (Windows Hello, Touch ID, Android, iPhone, a YubiKey and so on) instead of the password. It can't be guessed or phished, and the manager keeps only its public key.
+
+* **Adding one:** log in, open **Login and passkeys** in the Manager menu, give the passkey a name (for example "laptop fingerprint") and click **Add a passkey**. Add one on each device you use. The login page then shows **Log in with a passkey**.
+* **Where passkeys work:** only on HTTPS pages (or `localhost`) opened by name, not by IP address. That is the browser's rule, not the manager's. A Docker install opened as `http://192.168.x.x:8080` keeps using the password.
+* **One passkey for several addresses:** a passkey belongs to the domain it was made on. If you open managers at `example.com` and `manager.example.com`, set `'passkey_domain' => 'example.com'` in each `config.php` before adding passkeys, and one passkey per device works on both. Each manager still keeps its own list, so add it on each.
+* **Turning off password login:** once you have logged in with a passkey, **Turn off password login** makes passkeys the only way in, which closes the login page to password guessing. Keep at least two passkeys (two devices, or a synced passkey and a security key). Removing the last passkey turns password login back on.
+
+### If you lose every passkey
+
+On the server, open `config.php` in the manager's folder in a text editor and add this line just above its last line (`);`). The line above it must end with a comma.
+
+```php
+'password_login' => true,
+```
+
+Log in with your password, add a new passkey on **Login and passkeys**, then remove the line again. Running setup again (rename `config.php` and open the manager) also turns password login back on, with a new password.
 
 ## Running in Docker
 
@@ -270,6 +289,7 @@ Each backup folder holds `core/` (the core files that were replaced), `database.
 * The signatures are what stop forged or replayed commands, with or without HTTPS. HTTPS keeps each site's status and guard log private and protects the manager's GitHub release lookup.
 * Keys are stored in `wp-content/cpga-data/key.php` on the site and in the manager's data folder. Both locations deny web access, and each file starts with an exit line. A new key can be made from **Tools > Classic Command** at any time.
 * Rejected requests are written to the site's guard log and shown in the manager.
+* Passkey login checks each answer against a one-time challenge, the page's address and domain, and the stored public key (ES256, RS256 or Ed25519), and requires the device to check who you are (PIN, fingerprint or face). Attestation isn't requested: a passkey is trusted because you added it while logged in.
 
 ## Files the agent adds to a site
 

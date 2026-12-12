@@ -60,7 +60,7 @@ abstract class CPM_Store {
 			$this->save_site( $id, $site );
 			$n++;
 		}
-		foreach ( array( 'release', 'settings', 'site_order' ) as $name ) {
+		foreach ( array( 'release', 'settings', 'site_order', 'passkeys' ) as $name ) {
 			$value = $from->get( $name );
 			if ( null !== $value ) {
 				$this->set( $name, $value );
