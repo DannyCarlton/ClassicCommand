@@ -8,7 +8,7 @@
  * @link    https://github.com/DannyCarlton/ClassicCommand
  */
 
-define( 'CPM_VERSION', '1.3.4' );
+define( 'CPM_VERSION', '1.3.5' );
 define( 'CPM_ROOT', dirname( __DIR__ ) );
 define( 'DAY_SECONDS_CPM', 86400 );
 
@@ -1094,6 +1094,72 @@ function cpm_unused_themes( array $site ) {
 	return $out;
 }
 
+/** Folder name of The ClassicPress Theme, ClassicPress's default (and fallback) theme since 2.4. */
+function cpm_cp_theme() {
+	return 'the-classicpress-theme';
+}
+
+/**
+ * Whether a ClassicPress site's stored theme list lacks The ClassicPress Theme. Sites
+ * converted from WordPress do: a conversion replaces only the core files, so ClassicPress's
+ * fallback theme is missing. False until the theme list has been read.
+ */
+function cpm_cp_theme_missing( array $site ) {
+	if ( empty( $site['themes']['themes'] ) || empty( $site['status'] ) || ( isset( $site['status']['software'] ) && 'WordPress' === $site['status']['software'] ) ) {
+		return false;
+	}
+	foreach ( $site['themes']['themes'] as $t ) {
+		if ( cpm_cp_theme() === $t['stylesheet'] ) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Add The ClassicPress Theme to a site that lacks it. The agent takes it from the latest
+ * ClassicPress release (the same download a conversion uses) and doesn't switch it on.
+ * Runs as the site's job so the page can show each step. Returns the step log.
+ */
+function cpm_theme_add_cp( $id ) {
+	$sites = cpm_sites();
+	if ( ! isset( $sites[ $id ] ) ) {
+		throw new RuntimeException( 'Unknown site.' );
+	}
+	$site  = $sites[ $id ];
+	$log   = array();
+	$token = cpm_job_start( $id, 'theme' );
+	try {
+		if ( ! cpm_agent_feature( $site, 'theme_install_cp' ) ) {
+			throw new RuntimeException( 'Adding The ClassicPress Theme needs agent 1.3.2 or later on the site. Update the agent first (button under the site\'s name).' );
+		}
+		$rel = cpm_release();
+		cpm_job_note( $id, 'Asking the site to add The ClassicPress Theme from ClassicPress ' . $rel['version'] . '.', true );
+		$out = cpm_call( $site, 'theme_install_cp', array( 'package' => $rel['package'], 'expect_cp' => $rel['version'], 'job' => $token ), 600 );
+		$log = $out['log'];
+		$r   = $out['result'];
+		// Read the theme list again (without asking WordPress.org) so the new theme shows.
+		try {
+			$report = cpm_call( $site, 'themes', array(), 120 )['result'];
+			$s      = cpm_sites()[ $id ];
+			$s['themes'] = $report;
+			cpm_save_site( $id, $s );
+		} catch ( Exception $e ) {
+			$log[] = 'The theme list shows it after the next Check theme updates.';
+		}
+		foreach ( $log as $line ) {
+			cpm_log( $site['label'] . ': ' . $line );
+		}
+		$msg = 'Added The ClassicPress Theme ' . $r['version'] . ' (from ClassicPress ' . $r['from'] . '). It isn\'t switched on; the site keeps its current theme.';
+		cpm_job_finish( $id, true, $msg, $log );
+		return $log;
+	} catch ( Exception $e ) {
+		cpm_log( $site['label'] . ': adding The ClassicPress Theme stopped: ' . $e->getMessage() );
+		cpm_job_finish( $id, false, 'Stopped: ' . $e->getMessage(), $log );
+		throw $e;
+	}
+}
+
 /**
  * Remove themes from a site. The agent moves each folder into wp-content/cpga-data/
  * theme-backups (not deleted) and refuses anything the site uses. If the site stops
@@ -1454,8 +1520,12 @@ function cpm_install( $id ) {
 
 		$out    = cpm_call( $site, 'install_core', array( 'package' => $rel['package'], 'expect_cp' => $rel['version'], 'job' => $token ), 900 );
 		$log    = array_merge( $log, $out['log'] );
-		$backup = $out['result']['backup'];
+		$backup    = $out['result']['backup'];
+		$out_theme = ! empty( $out['result']['theme'] );
 		cpm_job_note( $id, 'The site installed ClassicPress ' . $out['result']['installed'] . ' (backup ' . $backup . ').' );
+		if ( ! empty( $out['result']['theme'] ) ) {
+			cpm_job_note( $id, 'It also added The ClassicPress Theme ' . $out['result']['theme'] . ' (switched off), which converted sites otherwise lack.' );
+		}
 
 		// Database upgrade: the same screen you'd click through, loaded by the manager.
 		// PHP's opcode cache on the host may serve the old core for a few seconds after
@@ -1531,6 +1601,17 @@ function cpm_install( $id ) {
 		cpm_save_site( $id, $site );
 		cpm_job_note( $id, 'Checking the site, including its home page and login page.' );
 		cpm_refresh( $id );
+		// Read the theme list again (without asking WordPress.org): a conversion may have
+		// added The ClassicPress Theme, and the list should show the site as it is now.
+		if ( ! empty( $out_theme ) && cpm_agent_has_themes( cpm_sites()[ $id ] ) ) {
+			try {
+				$s           = cpm_sites()[ $id ];
+				$s['themes'] = cpm_call( $s, 'themes', array(), 120 )['result'];
+				cpm_save_site( $id, $s );
+			} catch ( Exception $e ) {
+				$say( 'Could not read the theme list afterwards: ' . $e->getMessage() );
+			}
+		}
 		foreach ( $log as $line ) {
 			cpm_log( $site['label'] . ': ' . $line );
 		}

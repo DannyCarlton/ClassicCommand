@@ -20,10 +20,11 @@ class CPGA_Auth_Error extends RuntimeException {}
 
 class CPGA_Core {
 
-	const VERSION      = '1.3.1';
+	const VERSION      = '1.3.2';
 	const GUARD_BEGIN  = '// BEGIN ClassicPress Guard';
 	const GUARD_END    = '// END ClassicPress Guard';
 	const MU_FILE      = 'cp-guard-agent-guard.php';
+	const CP_THEME     = 'the-classicpress-theme'; // ClassicPress's default theme since 2.4, inside every release
 	const KEEP_BACKUPS = 3;
 
 	/** Core files that live in the site root (WordPress and ClassicPress use the same names). */
@@ -263,6 +264,12 @@ class CPGA_Core {
 				return $this->theme_restore( isset( $params['theme'] ) ? (string) $params['theme'] : '' );
 			case 'theme_delete':
 				return $this->theme_delete( isset( $params['themes'] ) ? (array) $params['themes'] : array() );
+			case 'theme_install_cp':
+				return $this->theme_install_cp(
+					isset( $params['package'] ) ? (string) $params['package'] : '',
+					isset( $params['expect_cp'] ) ? (string) $params['expect_cp'] : '',
+					isset( $params['job'] ) ? (string) $params['job'] : ''
+				);
 			case 'lock':
 				return $this->lock();
 			case 'unlock':
@@ -486,7 +493,7 @@ class CPGA_Core {
 			'agent'           => self::VERSION,
 			'agent_files'     => self::agent_fingerprint(),
 			// What this agent can do, so the manager doesn't depend on version numbers alone.
-			'features'        => array( 'plugins', 'themes', 'theme_remove', 'agent_update', 'core_rollback' ),
+			'features'        => array( 'plugins', 'themes', 'theme_remove', 'theme_install_cp', 'agent_update', 'core_rollback' ),
 			'php'             => PHP_VERSION,
 			'time'            => time(),
 			'software'        => $v['cp'] ? 'ClassicPress' : 'WordPress',
@@ -1229,6 +1236,41 @@ class CPGA_Core {
 	}
 
 	/**
+	 * Download a ClassicPress release into $tmp and unpack it. Returns array( folder holding
+	 * the release's files, read_version() of it ). Throws unless it is the ClassicPress
+	 * release that was expected.
+	 */
+	private function fetch_release( $package, $expect_cp, $tmp ) {
+		$this->note( 'Downloading the release from GitHub.' );
+		$this->download( $package, $tmp . '/release.zip' );
+		$this->note( 'Unpacking it (' . number_format( filesize( $tmp . '/release.zip' ) / 1048576, 1 ) . ' MB).' );
+		$zip = new ZipArchive();
+		if ( true !== $zip->open( $tmp . '/release.zip' ) || ! $zip->extractTo( $tmp . '/x' ) ) {
+			throw new RuntimeException( 'Could not unpack the release.' );
+		}
+		$zip->close();
+		$rel = null;
+		foreach ( array_merge( array( $tmp . '/x' ), (array) glob( $tmp . '/x/*', GLOB_ONLYDIR ) ) as $cand ) {
+			if ( is_file( $cand . '/wp-settings.php' ) && is_file( $cand . '/wp-includes/version.php' ) ) {
+				$rel = $cand;
+				break;
+			}
+		}
+		if ( ! $rel ) {
+			throw new RuntimeException( 'The download does not contain a ClassicPress core.' );
+		}
+		$new = ( new self( $rel ) )->read_version();
+		if ( ! $new['cp'] ) {
+			throw new RuntimeException( 'The download is not ClassicPress (no $cp_version in version.php).' );
+		}
+		if ( '' !== $expect_cp && 0 !== strpos( $new['cp'], ltrim( $expect_cp, 'vV' ) ) ) {
+			throw new RuntimeException( 'Expected ClassicPress ' . $expect_cp . ' but the download is ' . $new['cp'] . '.' );
+		}
+		$this->note( 'The download is ClassicPress ' . $new['cp'] . '.' );
+		return array( $rel, $new );
+	}
+
+	/**
 	 * Replace WordPress or ClassicPress core with a ClassicPress release.
 	 * Leaves wp-config.php, .htaccess and wp-content alone. The database upgrade
 	 * is run afterwards by the manager (it loads wp-admin/upgrade.php).
@@ -1249,32 +1291,7 @@ class CPGA_Core {
 
 		try {
 			// 1. Get and check the release.
-			$this->note( 'Downloading the release from GitHub.' );
-			$this->download( $package, $tmp . '/release.zip' );
-			$this->note( 'Unpacking it (' . number_format( filesize( $tmp . '/release.zip' ) / 1048576, 1 ) . ' MB).' );
-			$zip = new ZipArchive();
-			if ( true !== $zip->open( $tmp . '/release.zip' ) || ! $zip->extractTo( $tmp . '/x' ) ) {
-				throw new RuntimeException( 'Could not unpack the release.' );
-			}
-			$zip->close();
-			$rel = null;
-			foreach ( array_merge( array( $tmp . '/x' ), (array) glob( $tmp . '/x/*', GLOB_ONLYDIR ) ) as $cand ) {
-				if ( is_file( $cand . '/wp-settings.php' ) && is_file( $cand . '/wp-includes/version.php' ) ) {
-					$rel = $cand;
-					break;
-				}
-			}
-			if ( ! $rel ) {
-				throw new RuntimeException( 'The download does not contain a ClassicPress core.' );
-			}
-			$new = ( new self( $rel ) )->read_version();
-			if ( ! $new['cp'] ) {
-				throw new RuntimeException( 'The download is not ClassicPress (no $cp_version in version.php).' );
-			}
-			if ( '' !== $expect_cp && 0 !== strpos( $new['cp'], ltrim( $expect_cp, 'vV' ) ) ) {
-				throw new RuntimeException( 'Expected ClassicPress ' . $expect_cp . ' but the download is ' . $new['cp'] . '.' );
-			}
-			$this->note( 'The download is ClassicPress ' . $new['cp'] . '.' );
+			list( $rel, $new ) = $this->fetch_release( $package, $expect_cp, $tmp );
 
 			// 2. Back up database and wp-config.php.
 			$this->note( 'Backing up the database and wp-config.php.' );
@@ -1354,12 +1371,29 @@ class CPGA_Core {
 			throw new RuntimeException( 'Install failed and the old core was put back: ' . $e->getMessage() );
 		}
 
-		self::rrmdir( $tmp );
 		if ( function_exists( 'opcache_reset' ) ) {
 			@opcache_reset();
 		}
 		$this->guard_log( 'Core replaced with ClassicPress ' . $new['cp'] . ' by Classic Command (backup ' . $stamp . ')' );
 		$this->note( 'Installed ClassicPress ' . $new['cp'] . ' core files (old core moved into the backup).' );
+
+		// A conversion from WordPress also adds The ClassicPress Theme (ClassicPress's default
+		// and fallback theme), which the core files alone don't bring. Updates don't, so a
+		// theme someone removed stays removed. A problem here doesn't stop the conversion.
+		$added = null;
+		if ( ! $old['cp'] && ! file_exists( $this->content . '/themes/' . self::CP_THEME ) ) {
+			try {
+				$added = $this->place_cp_theme( $rel, $new['cp'], $new['cp'] );
+				$info  = json_decode( (string) @file_get_contents( $bdir . '/info.json' ), true );
+				if ( is_array( $info ) ) {
+					$info['added_theme'] = self::CP_THEME;
+					@file_put_contents( $bdir . '/info.json', json_encode( $info, JSON_UNESCAPED_SLASHES ) );
+				}
+			} catch ( Exception $e ) {
+				$this->note( 'Didn\'t add The ClassicPress Theme (' . $e->getMessage() . ') The conversion goes on; the manager\'s Add The ClassicPress Theme button can add it later.' );
+			}
+		}
+		self::rrmdir( $tmp );
 
 		// 4. Keep only the newest backups.
 		foreach ( array_slice( $this->list_backups(), self::KEEP_BACKUPS ) as $oldb ) {
@@ -1372,6 +1406,7 @@ class CPGA_Core {
 			'installed' => $new['cp'],
 			'db_target' => $new['db'],
 			'backup'    => $stamp,
+			'theme'     => $added, // version of The ClassicPress Theme added by a conversion, or null
 		);
 	}
 
@@ -1456,6 +1491,27 @@ class CPGA_Core {
 		}
 
 		self::rrmdir( $aside ); // the core that broke the site; the release can be downloaded again
+
+		// The conversion added The ClassicPress Theme; take it out again unless the site uses it.
+		if ( ! empty( $info['added_theme'] ) && self::CP_THEME === $info['added_theme'] && is_dir( $this->content . '/themes/' . self::CP_THEME ) ) {
+			$used = true;
+			try {
+				$db   = $this->db();
+				$o    = $this->options( $db, array( 'stylesheet', 'template' ) );
+				$db->close();
+				$used = in_array( self::CP_THEME, array_values( $o ), true );
+			} catch ( Exception $e ) {
+				// Can't tell which theme is active, so leave it.
+			}
+			if ( $used ) {
+				$this->note( 'Left The ClassicPress Theme in place, since the site uses it (or the active theme couldn\'t be read).' );
+			} elseif ( @rename( $this->content . '/themes/' . self::CP_THEME, $bdir . '/added-theme-' . self::CP_THEME ) ) {
+				$this->forget_theme_roots();
+				$this->note( 'Took out The ClassicPress Theme that the conversion added (moved into backup ' . $stamp . ').' );
+			} else {
+				$this->note( 'Could not take out The ClassicPress Theme that the conversion added; it stays in wp-content/themes, switched off.' );
+			}
+		}
 		if ( ! empty( $info['was_locked'] ) ) {
 			$this->set_core_perms( true );
 			$this->note( 'Made the core files read-only again, as they were before.' );
@@ -1923,6 +1979,7 @@ class CPGA_Core {
 			'wp_version' => $wpv,
 			'checked'    => time(),
 			'active'     => $active,
+			'default'    => defined( 'WP_DEFAULT_THEME' ) ? (string) WP_DEFAULT_THEME : '',
 			'themes'     => $out,
 		);
 	}
@@ -2159,7 +2216,12 @@ class CPGA_Core {
 			$this->note( 'Removed ' . $name . ' (moved to wp-content/cpga-data/theme-backups/' . basename( $bdir ) . ').' );
 		}
 
-		// WordPress remembers where each theme lives; forget it so the removed ones disappear at once.
+		$this->forget_theme_roots();
+		return array( 'removed' => $removed );
+	}
+
+	/** WordPress remembers where each theme lives; forget it so added or removed themes show at once. */
+	private function forget_theme_roots() {
 		try {
 			$db     = $this->db();
 			$prefix = $this->read_config()['prefix'];
@@ -2168,7 +2230,97 @@ class CPGA_Core {
 		} catch ( Exception $e ) {
 			// WordPress rebuilds it within the hour anyway.
 		}
-		return array( 'removed' => $removed );
+	}
+
+	/**
+	 * Add The ClassicPress Theme (ClassicPress's default and fallback theme since 2.4). A site
+	 * converted from WordPress doesn't have it, because a conversion only replaces core files.
+	 * It is taken from the ClassicPress release itself (the same download, and the same
+	 * address check, as a conversion), put in wp-content/themes, and not switched on.
+	 */
+	public function theme_install_cp( $package, $expect_cp, $job = '' ) {
+		if ( ! class_exists( 'ZipArchive' ) ) {
+			throw new RuntimeException( 'PHP zip extension is missing on this server.' );
+		}
+		$site = $this->read_version();
+		if ( ! $site['cp'] ) {
+			throw new RuntimeException( 'This site runs WordPress, not ClassicPress. Convert it first.' );
+		}
+		$dest = $this->content . '/themes/' . self::CP_THEME;
+		if ( file_exists( $dest ) ) {
+			throw new RuntimeException( 'The ClassicPress Theme is already in wp-content/themes/' . self::CP_THEME . '.' );
+		}
+		if ( ! is_dir( dirname( $dest ) ) || ! is_writable( dirname( $dest ) ) ) {
+			throw new RuntimeException( 'PHP can\'t write to wp-content/themes on this site.' );
+		}
+		@set_time_limit( 0 );
+		$this->ensure_data_dir();
+		$this->progress_start( $job );
+		$tmp = $this->data . '/tmp-theme-' . gmdate( 'Ymd-His' );
+		if ( ! @mkdir( $tmp, 0750, true ) ) {
+			$this->progress_finish( false, 'Could not create ' . $tmp );
+			throw new RuntimeException( 'Could not create ' . $tmp );
+		}
+		try {
+			list( $rel, $new ) = $this->fetch_release( $package, $expect_cp, $tmp );
+			$ver = $this->place_cp_theme( $rel, $new['cp'], $site['cp'] );
+		} catch ( Exception $e ) {
+			self::rrmdir( $tmp );
+			$this->progress_finish( false, 'Stopped: ' . $e->getMessage() );
+			throw $e;
+		}
+		self::rrmdir( $tmp );
+		$this->progress_finish( true, 'Finished on the site.' );
+		return array(
+			'name'    => 'The ClassicPress Theme',
+			'version' => $ver,
+			'from'    => $new['cp'],
+		);
+	}
+
+	/**
+	 * Move The ClassicPress Theme from an unpacked release ($rel) into wp-content/themes,
+	 * after checking its PHP and ClassicPress requirements against this server and $site_cp
+	 * (the ClassicPress version the site runs, or will run once a conversion finishes).
+	 * Not switched on. Returns the theme's version. Throws, leaving nothing behind, if
+	 * anything is wrong.
+	 */
+	private function place_cp_theme( $rel, $rel_cp, $site_cp ) {
+		$dest = $this->content . '/themes/' . self::CP_THEME;
+		if ( file_exists( $dest ) ) {
+			throw new RuntimeException( 'The ClassicPress Theme is already in wp-content/themes/' . self::CP_THEME . '.' );
+		}
+		$src = $rel . '/wp-content/themes/' . self::CP_THEME;
+		if ( ! is_file( $src . '/style.css' ) || ! is_file( $src . '/index.php' ) ) {
+			throw new RuntimeException( 'ClassicPress ' . $rel_cp . ' doesn\'t include The ClassicPress Theme.' );
+		}
+		$head = (string) file_get_contents( $src . '/style.css', false, null, 0, 8192 );
+		$ver  = preg_match( '/^[ \t\/*#@]*Version:\s*(\S+)/mi', $head, $m ) ? $m[1] : '';
+		$php  = preg_match( '/^[ \t\/*#@]*Requires PHP:\s*([0-9.]+)/mi', $head, $m ) ? $m[1] : '';
+		$cp   = preg_match( '/^[ \t\/*#@]*Requires CP:\s*([0-9.]+)/mi', $head, $m ) ? $m[1] : '';
+		if ( '' !== $php && version_compare( PHP_VERSION, $php, '<' ) ) {
+			throw new RuntimeException( 'The ClassicPress Theme ' . $ver . ' needs PHP ' . $php . ', and this site runs PHP ' . PHP_VERSION . '.' );
+		}
+		if ( '' !== $cp && version_compare( $site_cp, $cp, '<' ) ) {
+			throw new RuntimeException( 'The ClassicPress Theme ' . $ver . ' needs ClassicPress ' . $cp . ', and this site runs ClassicPress ' . $site_cp . '. Update ClassicPress first.' );
+		}
+		if ( ! is_writable( dirname( $dest ) ) ) {
+			throw new RuntimeException( 'PHP can\'t write to wp-content/themes on this site.' );
+		}
+		$this->note( 'Adding The ClassicPress Theme ' . $ver . ' to wp-content/themes/' . self::CP_THEME . '.' );
+		if ( ! @rename( $src, $dest ) ) {
+			// The data folder and the themes folder may be on different disks.
+			try {
+				self::copy_tree( $src, $dest );
+			} catch ( Exception $e ) {
+				self::rrmdir( $dest );
+				throw new RuntimeException( 'Could not copy the theme into wp-content/themes: ' . $e->getMessage() );
+			}
+		}
+		$this->forget_theme_roots();
+		$this->guard_log( 'Theme The ClassicPress Theme ' . $ver . ' added from ClassicPress ' . $rel_cp . ' by Classic Command' );
+		$this->note( 'Added The ClassicPress Theme ' . $ver . '. It isn\'t switched on; the site keeps its current theme.' );
+		return $ver;
 	}
 
 	/** Keep the 3 newest backups of each theme. */

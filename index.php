@@ -506,6 +506,13 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 				cpm_flash( 'good', $label . ': removed ' . implode( ', ', $res['removed'] ) . '. Each was moved to wp-content/cpga-data/theme-backups on the site, so it can be put back.', $res['log'] );
 				break;
 
+			case 'theme_add_cp':
+				$log  = cpm_theme_add_cp( $id );
+				$job  = cpm_job( $id );
+				$last = $job ? end( $job['lines'] ) : null;
+				cpm_flash( 'good', $label . ': ' . ( $last ? $last['text'] : 'The ClassicPress Theme added.' ), $log );
+				break;
+
 			case 'theme_update_all':
 				$log  = cpm_theme_update_all( $id );
 				$job  = cpm_job( $id );
@@ -573,7 +580,7 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 	}
 	if ( $ajax ) {
 		header( 'Content-Type: application/json; charset=utf-8' );
-		echo json_encode( array( 'done' => true, 'error' => $failed, 'job' => in_array( $action, array( 'install', 'plugin_update', 'plugin_update_all', 'theme_update', 'theme_update_all', 'agent_update', 'manager_update' ), true ) ? cpm_job_report( $id ) : null ) );
+		echo json_encode( array( 'done' => true, 'error' => $failed, 'job' => in_array( $action, array( 'install', 'plugin_update', 'plugin_update_all', 'theme_update', 'theme_update_all', 'theme_add_cp', 'agent_update', 'manager_update' ), true ) ? cpm_job_report( $id ) : null ) );
 		exit;
 	}
 	cpm_redirect();
@@ -1231,6 +1238,13 @@ ob_start();
 									}
 								}
 								?>
+								<?php if ( cpm_cp_theme_missing( $s ) && cpm_agent_feature( $s, 'theme_install_cp' ) ) : ?>
+									<form method="post" class="inline js-job" data-action="theme_add_cp" data-title="<?php echo h( 'Adding The ClassicPress Theme to ' . $s['label'] ); ?>" onsubmit="return confirm(<?php echo h( json_encode( 'Add The ClassicPress Theme to ' . $s['label'] . "?\n\nIt's ClassicPress's default theme, and the one ClassicPress falls back to if the active theme ever goes missing. This site doesn't have it, because converting from WordPress replaces only the core files.\n\nThe agent takes it from the ClassicPress " . ( $release ? $release['version'] . ' ' : '' ) . "release on GitHub and puts it in wp-content/themes. It isn't switched on: the site keeps its current theme." ) ); ?>);">
+										<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
+										<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
+										<button class="btn small" name="action" value="theme_add_cp" title="ClassicPress's default and fallback theme is missing on this site">Add The ClassicPress Theme</button>
+									</form>
+								<?php endif; ?>
 								<?php if ( $th_unused ) : ?>
 									<form method="post" class="inline" onsubmit="return confirm(<?php echo h( json_encode( 'Remove ' . count( $th_unused ) . ' unused theme' . ( 1 === count( $th_unused ) ? '' : 's' ) . ' from ' . $s['label'] . "?\n\n" . implode( "\n", $th_unused ) . "\n\nEach is moved to wp-content/cpga-data/theme-backups on the site (3 kept per theme), not deleted. These stay: " . implode( ', ', $th_keep ) . '.' ) ); ?>);">
 										<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">

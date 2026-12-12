@@ -2,7 +2,7 @@
 Contributors: dannycarlton
 Tags: classicpress, security, updates, multisite management
 Requires PHP: 7.4
-Stable tag: 1.3.1
+Stable tag: 1.3.2
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -40,6 +40,11 @@ Classic Command (formerly ClassicPress Manager) is an independent project. It is
 * A small block in wp-config.php between "BEGIN ClassicPress Guard" and "END ClassicPress Guard".
 
 == Changelog ==
+
+= 1.3.2 =
+* Adds The ClassicPress Theme (ClassicPress's default and fallback theme since 2.4) when Classic Command asks. A site converted from WordPress doesn't have it, because a conversion replaces only the core files. The theme is taken from the ClassicPress release on GitHub, the same download and address check a conversion uses, after checking its PHP and ClassicPress requirements. It isn't switched on.
+* Converting a WordPress site also adds The ClassicPress Theme from the same release, switched off; a ClassicPress update doesn't. If adding it fails, the conversion goes on. Rolling a conversion back moves the theme it added into the backup, unless the site has switched to it.
+* The theme list reports which theme ClassicPress falls back to (WP_DEFAULT_THEME).
 
 = 1.3.1 =
 * Renamed from ClassicPress Guard Agent to Classic Command Agent, to match the manager's new name. Only names shown on screen changed: the plugin folder, its files, its settings and the wp-config.php block markers stay the same, so updating keeps the site connected and locked.
