@@ -517,7 +517,7 @@ function cpm_note_cert_problem( array $site, $kind ) {
 	$cert['time'] = time();
 	$s['cert_problem'] = $cert;
 	if ( 'changed' === $kind && ! $seen ) {
-		$s['alerts'][] = array( 'time' => time(), 'text' => 'The site\'s HTTPS certificate changed since you trusted it. Commands to the site stop until you review the new certificate on this row.' );
+		$s['alerts'][] = array( 'time' => time(), 'kind' => 'cert', 'text' => 'The site\'s HTTPS certificate changed since you trusted it. Commands to the site stop until you review the new certificate on this row.' );
 		cpm_log( $s['label'] . ': ALERT HTTPS certificate changed since it was trusted' );
 	}
 	cpm_save_site( $id, $s );
@@ -1209,6 +1209,73 @@ function cpm_theme_remove( $id, array $slugs ) {
 	return array( 'removed' => $out['result']['removed'], 'log' => $log );
 }
 
+/** Plugins that are switched off, from the stored plugin list. Returns file => name. */
+function cpm_inactive_plugins( array $site ) {
+	$out = array();
+	if ( empty( $site['plugins']['plugins'] ) ) {
+		return $out;
+	}
+	foreach ( $site['plugins']['plugins'] as $p ) {
+		if ( empty( $p['active'] ) ) {
+			$out[ $p['file'] ] = $p['name'];
+		}
+	}
+	return $out;
+}
+
+/**
+ * Remove plugins from a site, switched on or off. The agent switches each off, moves it into
+ * wp-content/cpga-data/plugin-backups (not deleted) and refuses itself. If the site stops
+ * loading afterwards, each plugin goes back and is switched on again if it was on.
+ * Returns array( 'removed' => names, 'log' => lines ).
+ */
+function cpm_plugin_remove( $id, array $files ) {
+	$sites = cpm_sites();
+	$site  = $sites[ $id ];
+	if ( ! cpm_agent_feature( $site, 'plugin_remove' ) ) {
+		throw new RuntimeException( 'Removing plugins from here needs agent 1.3.6 or later on the site. Update the agent first (button under the site\'s name).' );
+	}
+	$files  = array_values( array_unique( array_filter( array_map( 'strval', $files ) ) ) );
+	$before = cpm_site_health( $site );
+	$out    = cpm_call( $site, 'plugin_delete', array( 'plugins' => $files ), 120 );
+	$log    = $out['log'];
+	if ( ! $before ) {
+		$after = cpm_site_health( $site );
+		if ( $after ) {
+			// One restore per folder: it puts the whole folder back and switches on every file that was on.
+			$done = array();
+			foreach ( $files as $f ) {
+				$key = false === strpos( $f, '/' ) ? $f : dirname( $f );
+				if ( isset( $done[ $key ] ) ) {
+					continue;
+				}
+				$done[ $key ] = true;
+				try {
+					$log = array_merge( $log, cpm_call( $site, 'plugin_restore', array( 'plugin' => $f ), 120 )['log'] );
+				} catch ( Exception $e ) {
+					$log[] = 'Could not put ' . $f . ' back: ' . $e->getMessage();
+				}
+			}
+			foreach ( $log as $line ) {
+				cpm_log( $site['label'] . ': ' . $line );
+			}
+			throw new CPM_Site_Broken( 'After removing ' . implode( ', ', $out['result']['removed'] ) . ', ' . $after . ', so the plugins were put back.' );
+		}
+	}
+	// Drop the removed plugins from the stored list (no need to ask WordPress.org again).
+	$s = cpm_sites()[ $id ];
+	if ( ! empty( $s['plugins']['plugins'] ) ) {
+		$s['plugins']['plugins'] = array_values( array_filter( $s['plugins']['plugins'], function ( $p ) use ( $files ) {
+			return ! in_array( $p['file'], $files, true );
+		} ) );
+		cpm_save_site( $id, $s );
+	}
+	foreach ( $log as $line ) {
+		cpm_log( $site['label'] . ': ' . $line );
+	}
+	return array( 'removed' => $out['result']['removed'], 'log' => $log );
+}
+
 /* ----------------------------------------------------------------------
  * ClassicPress releases
  * -------------------------------------------------------------------- */
@@ -1256,6 +1323,38 @@ function cpm_release( $force = false ) {
  * Status and alerts
  * -------------------------------------------------------------------- */
 
+/**
+ * What an alert is about. 'health', 'lock' and 'cert' describe a condition, and clear by
+ * themselves once it's over; '' is a one-off event, kept until cleared by hand. Alerts
+ * stored before kinds existed are recognized by their wording.
+ */
+function cpm_alert_kind( array $a ) {
+	if ( isset( $a['kind'] ) ) {
+		return (string) $a['kind'];
+	}
+	$t = isset( $a['text'] ) ? (string) $a['text'] : '';
+	if ( 0 === strpos( $t, 'The site doesn\'t work:' ) ) {
+		return 'health';
+	}
+	if ( 0 === strpos( $t, 'Lock is broken' ) ) {
+		return 'lock';
+	}
+	if ( 0 === strpos( $t, 'The site\'s HTTPS certificate changed' ) ) {
+		return 'cert';
+	}
+	return '';
+}
+
+/** Whether a site already has an alert of this kind. */
+function cpm_has_alert( array $site, $kind ) {
+	foreach ( isset( $site['alerts'] ) ? (array) $site['alerts'] : array() as $a ) {
+		if ( cpm_alert_kind( $a ) === $kind ) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /** Ask a site for its status, store it, and return any new alerts. */
 function cpm_refresh( $id ) {
 	$sites = cpm_sites();
@@ -1272,6 +1371,7 @@ function cpm_refresh( $id ) {
 	$st     = $out['result'];
 	$prev   = isset( $site['status'] ) ? $site['status'] : null;
 	$alerts = array();
+	$kinds  = array(); // index in $alerts => kind, for alerts about a condition
 
 	// Keep the site's blocked-plugin list the same as the manager's (agents before 1.1 don't have one).
 	$want = cpm_settings()['blocked_plugins'];
@@ -1290,8 +1390,11 @@ function cpm_refresh( $id ) {
 	if ( $prev && 'ClassicPress' === $prev['software'] && 'WordPress' === $st['software'] ) {
 		$alerts[] = 'Was ClassicPress ' . $prev['cp_version'] . ', is now WordPress ' . $st['wp_version'] . '. Something replaced the core files (version.php changed ' . date( 'M j g:i a', (int) $st['version_changed'] ) . ').';
 	}
-	if ( ! empty( $site['managed'] ) && in_array( $st['lock']['state'], array( 'partial', 'none' ), true ) ) {
+	// Alert once when the lock breaks, not at every check while it stays broken.
+	$lock_broken = ! empty( $site['managed'] ) && in_array( $st['lock']['state'], array( 'partial', 'none' ), true );
+	if ( $lock_broken && ! cpm_has_alert( $site, 'lock' ) ) {
 		$alerts[] = 'Lock is broken (' . cpm_lock_detail( $st['lock'] ) . ').';
+		$kinds[ count( $alerts ) - 1 ] = 'lock';
 	}
 	$seen = isset( $site['guard_seen'] ) ? (int) $site['guard_seen'] : 0;
 	if ( $st['guard_log_count'] > $seen && $seen > 0 ) {
@@ -1318,7 +1421,10 @@ function cpm_refresh( $id ) {
 	$site['checked']    = time();
 	$site['error']      = null;
 	$site['guard_seen'] = $st['guard_log_count'];
-	if ( $st['name'] ) {
+	// A name set in Classic Command (to tell mirrors apart) wins over the site's own title.
+	if ( ! empty( $site['nickname'] ) ) {
+		$site['label'] = $site['nickname'];
+	} elseif ( $st['name'] ) {
 		$site['label'] = $st['name'];
 	}
 	if ( $st['home'] ) {
@@ -1344,12 +1450,32 @@ function cpm_refresh( $id ) {
 	// not at every check: timeouts and the like word themselves differently each time.
 	if ( $problem && ! $was ) {
 		$alerts[] = 'The site doesn\'t work: ' . $problem . '.';
+		$kinds[ count( $alerts ) - 1 ] = 'health';
 	} elseif ( ! $problem && $was ) {
 		cpm_log( $site['label'] . ': the site loads normally again' );
 	}
 	$site['health'] = array( 'problem' => $problem, 'checked' => time(), 'since' => $problem ? ( $was ? ( isset( $site['health']['since'] ) ? $site['health']['since'] : time() ) : time() ) : null );
-	foreach ( $alerts as $a ) {
-		$site['alerts'][] = array( 'time' => time(), 'text' => $a );
+	// Alerts about a condition that is over now go away, so the counts in the menu and the
+	// header match the site as it is. This check got an answer, so the certificate is fine.
+	$over = array( 'cert' );
+	if ( ! $problem ) {
+		$over[] = 'health';
+	}
+	if ( ! $lock_broken ) {
+		$over[] = 'lock';
+	}
+	if ( ! empty( $site['alerts'] ) ) {
+		$before         = count( $site['alerts'] );
+		$site['alerts'] = array_values( array_filter( $site['alerts'], function ( $a ) use ( $over ) {
+			return ! in_array( cpm_alert_kind( $a ), $over, true );
+		} ) );
+		$gone = $before - count( $site['alerts'] );
+		if ( $gone ) {
+			cpm_log( $site['label'] . ': cleared ' . $gone . ' alert' . ( 1 === $gone ? '' : 's' ) . ' whose problem is over' );
+		}
+	}
+	foreach ( $alerts as $i => $a ) {
+		$site['alerts'][] = array( 'time' => time(), 'text' => $a, 'kind' => isset( $kinds[ $i ] ) ? $kinds[ $i ] : '' );
 		cpm_log( $site['label'] . ': ALERT ' . $a );
 	}
 	if ( ! empty( $site['alerts'] ) ) {

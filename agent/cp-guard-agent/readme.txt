@@ -2,7 +2,7 @@
 Contributors: dannycarlton
 Tags: classicpress, security, updates, multisite management
 Requires PHP: 7.4
-Stable tag: 1.3.4
+Stable tag: 1.3.7
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -40,6 +40,18 @@ Classic Command (formerly ClassicPress Manager) is an independent project. It is
 * A small block in wp-config.php between "BEGIN ClassicPress Guard" and "END ClassicPress Guard".
 
 == Changelog ==
+
+= 1.3.7 =
+* Reads wp-config.php without its comments. A commented-out old setting above the real one (#define('DB_NAME', 'old_db');) was taken for the real one, so on such sites the agent used a different database from the site: database status, backups before a conversion, rollbacks, plugin switching and theme removal all went to the old database.
+
+= 1.3.6 =
+* Removes plugins from Classic Command, switched on or off, without unlocking the site: one at a time or every inactive plugin at once. Each is switched off first, then moved to wp-content/cpga-data/plugin-backups (3 kept per plugin), not deleted; its settings stay in the database. Refuses the agent itself, multisite networks, and a folder that holds another plugin that is on and stays.
+* Putting a plugin back from a backup switches on every plugin in its folder that was on before.
+
+= 1.3.5 =
+* Moving core folders on Windows servers: each move now tries again for about 7 seconds before giving up, since antivirus, the search indexer, a sync client or another request can hold a file in wp-includes open for a moment. Fixes "Could not move wp-includes out of the way" when converting a site.
+* When a move still fails, the error now gives Windows' own reason (for example "Access is denied"), so a permissions problem can be told apart from a file held open.
+* The same retry covers rolling back a conversion and swapping a plugin during plugin updates.
 
 = 1.3.4 =
 * A theme whose index.php holds only comments (Twenty Twenty-Two ships one) now counts as a block theme. Before, Twenty Twenty-Two looked like a classic theme, so converting a site that used it gave no warning and left the front end blank.

@@ -20,7 +20,7 @@ class CPGA_Auth_Error extends RuntimeException {}
 
 class CPGA_Core {
 
-	const VERSION      = '1.3.4';
+	const VERSION      = '1.3.7';
 	const GUARD_BEGIN  = '// BEGIN ClassicPress Guard';
 	const GUARD_END    = '// END ClassicPress Guard';
 	const MU_FILE      = 'cp-guard-agent-guard.php';
@@ -258,6 +258,8 @@ class CPGA_Core {
 				return $this->plugin_update( isset( $params['plugin'] ) ? (string) $params['plugin'] : '', isset( $params['job'] ) ? (string) $params['job'] : '' );
 			case 'plugin_restore':
 				return $this->plugin_restore( isset( $params['plugin'] ) ? (string) $params['plugin'] : '' );
+			case 'plugin_delete':
+				return $this->plugin_delete( isset( $params['plugins'] ) ? (array) $params['plugins'] : array() );
 			case 'themes':
 				return $this->themes_report( ! empty( $params['refresh'] ) );
 			case 'theme_update':
@@ -328,9 +330,34 @@ class CPGA_Core {
 		throw new RuntimeException( 'wp-config.php not found.' );
 	}
 
-	/** Pull database settings out of wp-config.php without running it. */
-	public function read_config() {
+	/**
+	 * wp-config.php without its comments. Sites often keep an old setting commented out
+	 * above the real one (#define('DB_NAME', 'old_db');), and reading the file as text
+	 * would otherwise pick up the old one: a different database from the one the site uses.
+	 */
+	public function config_source() {
 		$src = (string) file_get_contents( $this->config_file() );
+		if ( ! function_exists( 'token_get_all' ) ) {
+			// No tokenizer: drop /* */ blocks and whole-line # and // comments.
+			$src = preg_replace( '~/\*.*?\*/~s', '', $src );
+			return (string) preg_replace( '~^[ \t]*(#|//).*$~m', '', $src );
+		}
+		$out = '';
+		foreach ( token_get_all( $src ) as $t ) {
+			if ( ! is_array( $t ) ) {
+				$out .= $t;
+			} elseif ( T_COMMENT === $t[0] || T_DOC_COMMENT === $t[0] ) {
+				$out .= str_repeat( "\n", substr_count( $t[1], "\n" ) ); // keep the line breaks
+			} else {
+				$out .= $t[1];
+			}
+		}
+		return $out;
+	}
+
+	/** Pull database settings out of wp-config.php without running it (comments ignored). */
+	public function read_config() {
+		$src = $this->config_source();
 		$cfg = array();
 		foreach ( array( 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_HOST', 'DB_CHARSET' ) as $const ) {
 			$re = '/define\s*\(\s*[\'"]' . $const . '[\'"]\s*,\s*(?:\'((?:[^\'\\\\]|\\\\.)*)\'|"((?:[^"\\\\]|\\\\.)*)")\s*\)/';
@@ -535,7 +562,7 @@ class CPGA_Core {
 			'agent'           => self::VERSION,
 			'agent_files'     => self::agent_fingerprint(),
 			// What this agent can do, so the manager doesn't depend on version numbers alone.
-			'features'        => array( 'plugins', 'themes', 'theme_remove', 'theme_install_cp', 'addons', 'agent_update', 'core_rollback' ),
+			'features'        => array( 'plugins', 'plugin_remove', 'themes', 'theme_remove', 'theme_install_cp', 'addons', 'agent_update', 'core_rollback' ),
 			'php'             => PHP_VERSION,
 			'time'            => time(),
 			'software'        => $v['cp'] ? 'ClassicPress' : 'WordPress',
@@ -1210,6 +1237,32 @@ class CPGA_Core {
 		@rmdir( $dir );
 	}
 
+	/**
+	 * Rename a file or folder, trying again for about 7 seconds before giving up.
+	 * On Windows a rename fails while any program (antivirus, the search indexer, a sync
+	 * client, another PHP request) has a file inside the folder open, and those holds
+	 * usually last well under a second. $why gets Windows' own reason when it fails.
+	 */
+	private static function move_path( $from, $to, &$why = null ) {
+		$why = 'no reason given';
+		for ( $i = 1; $i <= 8; $i++ ) {
+			error_clear_last();
+			if ( @rename( $from, $to ) ) {
+				return true;
+			}
+			$err = error_get_last();
+			if ( $err && isset( $err['message'] ) ) {
+				$why = preg_replace( '/^rename\(.*?\):\s*/', '', $err['message'] );
+			}
+			clearstatcache();
+			if ( $i >= 8 || ! file_exists( $from ) ) {
+				break;
+			}
+			usleep( 250000 * $i );
+		}
+		return false;
+	}
+
 	private static function copy_tree( $src, $dst ) {
 		if ( ! is_dir( $dst ) && ! @mkdir( $dst, 0755, true ) ) {
 			throw new RuntimeException( 'Could not create ' . $dst );
@@ -1383,8 +1436,8 @@ class CPGA_Core {
 				if ( ! file_exists( $this->root . '/' . $name ) ) {
 					continue;
 				}
-				if ( ! @rename( $this->root . '/' . $name, $bdir . '/core/' . $name ) ) {
-					throw new RuntimeException( 'Could not move ' . $name . ' out of the way.' );
+				if ( ! self::move_path( $this->root . '/' . $name, $bdir . '/core/' . $name, $why ) ) {
+					throw new RuntimeException( 'Could not move ' . $name . ' out of the way (' . $why . ').' );
 				}
 				$moved[] = $name;
 			}
@@ -1403,7 +1456,7 @@ class CPGA_Core {
 			foreach ( $moved as $name ) {
 				$p = $this->root . '/' . $name;
 				is_dir( $p ) ? self::rrmdir( $p ) : @unlink( $p );
-				@rename( $bdir . '/core/' . $name, $p );
+				self::move_path( $bdir . '/core/' . $name, $p );
 			}
 			self::rrmdir( $tmp );
 			if ( $was_locked ) {
@@ -1489,25 +1542,25 @@ class CPGA_Core {
 			foreach ( $names as $name ) {
 				$p = $this->root . '/' . $name;
 				if ( file_exists( $p ) ) {
-					if ( ! @rename( $p, $aside . '/' . $name ) ) {
-						throw new RuntimeException( 'Could not move ' . $name . ' aside.' );
+					if ( ! self::move_path( $p, $aside . '/' . $name, $why ) ) {
+						throw new RuntimeException( 'Could not move ' . $name . ' aside (' . $why . ').' );
 					}
 					$out[] = $name;
 				}
 			}
 			$this->note( 'Putting the old core files back from backup ' . $stamp . '.' );
 			foreach ( $names as $name ) {
-				if ( ! @rename( $bdir . '/core/' . $name, $this->root . '/' . $name ) ) {
-					throw new RuntimeException( 'Could not put ' . $name . ' back.' );
+				if ( ! self::move_path( $bdir . '/core/' . $name, $this->root . '/' . $name, $why ) ) {
+					throw new RuntimeException( 'Could not put ' . $name . ' back (' . $why . ').' );
 				}
 				$in[] = $name;
 			}
 		} catch ( Exception $e ) {
 			foreach ( array_reverse( $in ) as $name ) {
-				@rename( $this->root . '/' . $name, $bdir . '/core/' . $name );
+				self::move_path( $this->root . '/' . $name, $bdir . '/core/' . $name );
 			}
 			foreach ( array_reverse( $out ) as $name ) {
-				@rename( $aside . '/' . $name, $this->root . '/' . $name );
+				self::move_path( $aside . '/' . $name, $this->root . '/' . $name );
 			}
 			@rmdir( $aside );
 			$this->guard_log( 'Core rollback to backup ' . $stamp . ' FAILED and was undone: ' . $e->getMessage() );
@@ -1879,7 +1932,16 @@ class CPGA_Core {
 			self::copy_tree( $bdir . '/files', $dest );
 		}
 		@unlink( $this->root . '/.maintenance' );
-		$reactivated = ! empty( $info['active'] ) && empty( $info['network'] ) && $this->activate_in_db( $info['file'] );
+		// A removed plugin lists every file in its folder that was on; an update backup has just 'active'.
+		$turn_on     = ! empty( $info['was_on'] ) ? (array) $info['was_on'] : ( ! empty( $info['active'] ) ? array( $info['file'] ) : array() );
+		$reactivated = false;
+		if ( empty( $info['network'] ) ) {
+			foreach ( $turn_on as $f ) {
+				if ( $this->activate_in_db( (string) $f ) ) {
+					$reactivated = true;
+				}
+			}
+		}
 		$this->guard_log( 'Plugin ' . $info['name'] . ' ' . $info['version'] . ' restored from backup ' . basename( $bdir ) );
 		$this->note( 'Put ' . $info['name'] . ' ' . $info['version'] . ' back from the backup' . ( $reactivated ? ' and turned it back on' : '' ) . '.' );
 		return array(
@@ -1922,6 +1984,124 @@ class CPGA_Core {
 		foreach ( array_slice( $dirs, 3 ) as $old ) {
 			self::rrmdir( $old );
 		}
+	}
+
+	/**
+	 * Remove plugins. Each is switched off in the database (if it was on), then its folder,
+	 * or its single file, is moved into cpga-data/plugin-backups in the same form as an
+	 * update backup, so plugin_restore() puts it back and switches it on again. Nothing
+	 * is deleted, and the plugin's uninstall code doesn't run, so its settings stay in the
+	 * database. Refuses the agent itself, multisite networks (another site may use the
+	 * plugin), and a folder that holds another plugin that is on and stays. Works without
+	 * WordPress, so it also works when a plugin stops the site loading.
+	 */
+	public function plugin_delete( array $files ) {
+		$files = array_values( array_unique( array_map( 'strval', $files ) ) );
+		if ( ! $files ) {
+			throw new RuntimeException( 'No plugins were named.' );
+		}
+		foreach ( $files as $f ) {
+			if ( 0 === strpos( $f, 'cp-guard-agent/' ) ) {
+				throw new RuntimeException( 'The agent can\'t remove itself. Deactivate and delete it on the site\'s Plugins screen.' );
+			}
+			self::check_plugin_file( $f );
+		}
+		if ( $this->is_multisite_config() ) {
+			throw new RuntimeException( 'This is a multisite network, where another site may use these plugins, so they aren\'t removed from here.' );
+		}
+		$db     = $this->db();
+		$opt    = $this->options( $db, array( 'active_plugins' ) );
+		$db->close();
+		$active = isset( $opt['active_plugins'] ) ? @unserialize( $opt['active_plugins'], array( 'allowed_classes' => false ) ) : array();
+		if ( ! is_array( $active ) ) {
+			$active = array();
+		}
+
+		// Check everything before changing anything. One entry per folder (or single file).
+		$pdir = $this->content . '/plugins';
+		$plan = array();
+		foreach ( $files as $f ) {
+			if ( ! is_file( $pdir . '/' . $f ) ) {
+				throw new RuntimeException( 'There is no plugin ' . $f . ' in wp-content/plugins.' );
+			}
+			$slug = dirname( $f );
+			$key  = '.' === $slug ? basename( $f, '.php' ) : $slug;
+			if ( '.' !== $slug ) {
+				foreach ( $active as $a ) {
+					if ( 0 === strpos( (string) $a, $slug . '/' ) && ! in_array( $a, $files, true ) ) {
+						throw new RuntimeException( $f . ' shares the folder ' . $slug . ' with ' . $a . ', which is on and stays. Remove both, or neither.' );
+					}
+				}
+			}
+			if ( isset( $plan[ $key ] ) ) {
+				$plan[ $key ]['also'][] = $f;
+				continue;
+			}
+			$head         = (string) @file_get_contents( $pdir . '/' . $f, false, null, 0, 8192 );
+			$plan[ $key ] = array(
+				'file'    => $f,
+				'also'    => array(),
+				'src'     => '.' === $slug ? $pdir . '/' . $f : $pdir . '/' . $slug,
+				'single'  => '.' === $slug,
+				'name'    => preg_match( '/^[ \t\/*#@]*Plugin Name:\s*(.+)$/mi', $head, $m ) ? trim( preg_replace( '~\s*\*/.*$~', '', $m[1] ) ) : $key,
+				'version' => preg_match( '/^[ \t\/*#@]*Version:\s*(.+)$/mi', $head, $m ) ? trim( preg_replace( '~\s*\*/.*$~', '', $m[1] ) ) : '',
+			);
+		}
+
+		$this->ensure_data_dir();
+		$stamp   = gmdate( 'Ymd-His' );
+		$removed = array();
+		foreach ( $plan as $key => $p ) {
+			$failed = function ( $what ) use ( &$removed ) {
+				return new RuntimeException( ( $removed ? 'Removed ' . implode( ', ', $removed ) . '; then could' : 'Could' ) . ' not ' . $what );
+			};
+			$bdir = $this->data . '/plugin-backups/' . $key . '-' . $stamp;
+			if ( ! @mkdir( $p['single'] ? $bdir . '/files' : $bdir, 0750, true ) ) {
+				throw $failed( 'create ' . $bdir . '.' );
+			}
+			$was_on = array_values( array_intersect( array_merge( array( $p['file'] ), $p['also'] ), $active ) );
+			file_put_contents( $bdir . '/info.json', json_encode( array(
+				'file'    => $p['file'],
+				'name'    => $p['name'],
+				'version' => $p['version'],
+				'dest'    => $p['src'],
+				'active'  => in_array( $p['file'], $was_on, true ),
+				'network' => false,
+				'removed' => true,
+				'was_on'  => $was_on,
+				'time'    => time(),
+			), JSON_UNESCAPED_SLASHES ) );
+			$off = array();
+			try {
+				foreach ( $was_on as $f ) {
+					if ( $this->deactivate_in_db( $f ) ) {
+						$off[] = $f;
+					}
+				}
+			} catch ( Exception $e ) {
+				// Switch back on whatever was switched off, and stop.
+				foreach ( $off as $f ) {
+					$this->activate_in_db( $f );
+				}
+				@unlink( $bdir . '/info.json' );
+				self::rrmdir( $bdir );
+				throw $failed( 'switch ' . $p['name'] . ' off: ' . $e->getMessage() );
+			}
+			$to = $p['single'] ? $bdir . '/files/' . basename( $p['src'] ) : $bdir . '/files';
+			if ( ! self::move_path( $p['src'], $to, $why ) ) {
+				foreach ( $off as $f ) {
+					$this->activate_in_db( $f );
+				}
+				@unlink( $bdir . '/info.json' );
+				self::rrmdir( $bdir );
+				throw $failed( 'move ' . $p['name'] . ' out of wp-content/plugins (' . $why . ')' . ( $off ? ', so it was switched back on.' : '.' ) );
+			}
+			$removed[] = $p['name'];
+			$this->prune_plugin_backups( $key );
+			$this->guard_log( 'Plugin ' . $p['name'] . ' ' . $p['version'] . ' removed by Classic Command' . ( $off ? ' (switched off first)' : '' ) . ' (moved to plugin-backups/' . basename( $bdir ) . ')' );
+			$this->note( ( $off ? 'Switched off and removed ' : 'Removed ' ) . $p['name'] . ' (moved to wp-content/cpga-data/plugin-backups/' . basename( $bdir ) . ').' );
+		}
+		return array( 'removed' => $removed );
 	}
 
 	/* ------------------------------------------------------------------
@@ -2206,7 +2386,7 @@ class CPGA_Core {
 		foreach ( $slugs as $s ) {
 			self::check_theme_slug( $s );
 		}
-		if ( preg_match( "/define\\s*\\(\\s*['\"]MULTISITE['\"]\\s*,\\s*true/i", (string) @file_get_contents( $this->config_file() ) ) ) {
+		if ( $this->is_multisite_config() ) {
 			throw new RuntimeException( 'This is a multisite network, where another site may use these themes, so they aren\'t removed from here.' );
 		}
 		$db      = $this->db();
@@ -2470,7 +2650,7 @@ class CPGA_Core {
 	}
 
 	private function is_multisite_config() {
-		return (bool) preg_match( "/define\s*\(\s*['\"]MULTISITE['\"]\s*,\s*true/i", (string) @file_get_contents( $this->config_file() ) );
+		return (bool) preg_match( "/define\s*\(\s*['\"]MULTISITE['\"]\s*,\s*true/i", $this->config_source() );
 	}
 
 	/**
@@ -2580,11 +2760,11 @@ class CPGA_Core {
 			if ( null !== $old ) {
 				$aside = $dest . '.cpga-old';
 				self::rrmdir( $aside );
-				if ( ! @rename( $dest, $aside ) ) {
-					throw new RuntimeException( 'Could not move the old copy out of the way (a file in it may be open or read-only).' );
+				if ( ! self::move_path( $dest, $aside, $why ) ) {
+					throw new RuntimeException( 'Could not move the old copy out of the way (' . $why . ').' );
 				}
-				if ( ! @rename( $stage, $dest ) ) {
-					@rename( $aside, $dest );
+				if ( ! self::move_path( $stage, $dest ) ) {
+					self::move_path( $aside, $dest );
 					throw new RuntimeException( 'Could not move the new copy into place, so the old one was put back.' );
 				}
 				self::rrmdir( $aside );
