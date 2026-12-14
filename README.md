@@ -19,7 +19,7 @@ The manager always starts the conversation, so it can sit on a home or office ne
 
 **Formerly ClassicPress Manager.** The project was renamed in December 2026 (version 1.3.4). Internal names keep the original one, so nothing on your sites or in your data changes: the `cpm_` code prefixes, database tables and settings, the agent's `cp-guard-agent` folder and `cpga_` prefixes, the `BEGIN/END ClassicPress Guard` block in `wp-config.php`, and the Docker image `ghcr.io/dannycarlton/classicpressmanager`. A manager on 1.3.3 needs one line added to its `config.php` before it can update; see [Updating from ClassicPress Manager 1.3.3](#updating-from-classicpress-manager-133).
 
-![The manager's Sites page: each site with its ClassicPress version, database state, lock, and plugin and theme updates, and the Versions block in the menu](docs/screenshot.png)
+![The manager's Sites page: each site with its ClassicPress version, database state, lock and agent version, and every site listed in the menu with its status dot](docs/screenshot.png)
 
 ## Arranging the site list
 
