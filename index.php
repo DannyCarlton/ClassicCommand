@@ -1300,7 +1300,7 @@ $pk_fix   = "On the server, open config.php in the manager's folder (" . CPM_ROO
 		</label>
 	<?php endif; ?>
 </div>
-<div class="table-wrap">
+<div class="table-wrap"><div class="sites-grid">
 <div class="sites-head" aria-hidden="true"><div class="c-site">Site</div><div class="c-status"><span class="h-sw">Software</span><span class="h-db">Database</span><span class="h-lk">Lock</span><span class="h-st">Status</span></div><div class="c-act">Actions</div></div>
 <div class="sites sites-list">
 	<?php foreach ( $sites as $id => $s ) :
@@ -1361,7 +1361,16 @@ $pk_fix   = "On the server, open config.php in the manager's folder (" . CPM_ROO
 			<div class="sw">
 				<?php if ( $st ) : ?>
 					<?php $full_ver = (string) ( $is_wp ? $st['wp_version'] : $st['cp_version'] ); ?>
-					<span class="badge <?php echo $is_wp ? ( $kept ? 'wp-kept' : 'wp' ) : 'cp'; ?>" title="<?php echo h( $st['software'] . ' ' . $full_ver . ( $kept ? ' (kept on WordPress on purpose)' : '' ) ); ?>"><?php echo h( $st['software'] . ' ' . preg_replace( '/\+.*$/', '', $full_ver ) ); ?></span>
+					<span class="badge <?php echo $is_wp ? ( $kept ? 'wp-kept' : 'wp' ) : 'cp'; ?>" title="<?php echo h( $st['software'] . ' ' . $full_ver . ( $kept ? ' (kept on WordPress on purpose)' : '' ) ); ?>"><?php
+						// Short version on the badge (the title has it all): no build details after '+',
+						// and a development build like 7.0-alpha-61327 shows as 7.0 alpha.
+						$short_ver = preg_replace( '/\+.*$/', '', $full_ver );
+						if ( false !== strpos( $short_ver, '-' ) ) {
+							list( $base_ver, $pre_ver ) = explode( '-', $short_ver, 2 );
+							$short_ver = $base_ver . ' ' . preg_replace( '/[^a-z].*$/i', '', $pre_ver );
+						}
+						echo h( $st['software'] . ' ' . trim( $short_ver ) );
+						?></span>
 					<?php if ( $older ) : ?><div class="small">Update available: <?php echo h( $release['version'] ); ?></div><?php endif; ?>
 				<?php else : ?>?<?php endif; ?>
 			</div>
@@ -1378,7 +1387,7 @@ $pk_fix   = "On the server, open config.php in the manager's folder (" . CPM_ROO
 			</div>
 			<div class="lk">
 				<?php if ( $lock ) :
-					$labels = array( 'locked' => 'Locked', 'unlocked' => 'Unlocked until ' . cpm_when( $lock['unlocked_until'] ), 'partial' => 'Partly locked', 'none' => 'Not locked' );
+					$labels = array( 'locked' => 'Locked', 'unlocked' => 'Unlocked', 'partial' => 'Partly locked', 'none' => 'Not locked' );
 					$tips   = array(
 						'locked'   => 'Locked: all three layers are in place.',
 						'unlocked' => 'Unlocked until ' . cpm_when( $lock['unlocked_until'] ) . '. Core updates stay blocked; the site locks itself again then.',
@@ -1393,7 +1402,21 @@ $pk_fix   = "On the server, open config.php in the manager's folder (" . CPM_ROO
 							<ul><?php foreach ( cpm_lock_parts( $lock ) as $part ) : ?><li class="<?php echo $part[0] ? 'yes' : 'no'; ?>"><?php echo h( $part[1] ); ?></li><?php endforeach; ?></ul>
 						</span>
 					</span>
-					<?php if ( 'partial' === $lock['state'] ) : ?><div class="small muted"><?php echo h( cpm_lock_detail( $lock ) ); ?></div><?php endif; ?>
+					<?php if ( 'unlocked' === $lock['state'] ) : ?><div class="small muted">until <?php echo h( cpm_when( $lock['unlocked_until'] ) ); ?></div><?php endif; ?>
+					<?php if ( 'partial' === $lock['state'] ) :
+						$miss = array();
+						if ( 'locked' !== $lock['guard'] ) {
+							$miss[] = $lock['guard'] ? 'wp-config.php lock' : 'wp-config.php settings';
+						}
+						if ( ! $lock['mu'] ) {
+							$miss[] = 'guard plugin';
+						}
+						if ( ! $lock['core_readonly'] ) {
+							$miss[] = 'read-only core';
+						}
+						?>
+						<div class="small muted lk-miss"><?php echo h( $miss ? 'Missing: ' . implode( ', ', $miss ) : cpm_lock_detail( $lock ) ); ?></div>
+					<?php endif; ?>
 				<?php endif; ?>
 			</div>
 			</div>
@@ -1844,7 +1867,7 @@ $pk_fix   = "On the server, open config.php in the manager's folder (" . CPM_ROO
 	</div>
 	<?php endforeach; ?>
 </div>
-</div>
+</div></div>
 </section>
 <?php else : ?>
 <section class="card view" data-view="sites"<?php echo $hide( 'sites' ); ?>>
@@ -2129,22 +2152,25 @@ a.site-open:hover b{color:var(--cp-aqua);text-decoration:underline}
 .table-card .panel-hdr{margin:0}
 /* The sites list: one row per site, built from divs that collapse in a fixed order as the
    card gets narrower (by the card's width, not the window's, so a wide menu and a phone both
-   get a layout that fits):
+   get a layout that fits). The header and every row share one grid (subgrid), so each column
+   is as wide as its widest entry, like a table: a long version or lock note widens its column
+   for every row instead of running into the next one, and the site column takes what is left.
    1. Full width: site | Software | Database | Lock | buttons, all on one line.
    2. Under 1030px: the buttons stack (Check on top, the unlock time and Unlock under it).
    3. Under 945px: the Software, Database and Lock badges stack too, under one Status heading.
    4. Under 640px: the badges move under the site name, side by side; the buttons stay right.
    Each step comes when the site's name, address and check line would otherwise start to wrap. */
 .table-wrap{container-type:inline-size}
-.sites-head,.site-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;column-gap:20px;align-items:start;padding:0 16px}
+.sites-grid{display:grid;grid-template-columns:minmax(260px,1fr) fit-content(220px) fit-content(150px) fit-content(170px) fit-content(206px);column-gap:16px}
+.sites-list,.site-group,.sites-head,.site-row{grid-column:1/-1;display:grid;grid-template-columns:subgrid}
+.sites-head,.site-row{align-items:start;padding:0 16px}
 .sites-head{padding-top:10px;padding-bottom:10px;border-bottom:1px solid var(--line);font-size:12.5px;font-weight:600;color:rgba(4,4,2,.62);white-space:nowrap}
 .site-row{padding-top:14px;padding-bottom:14px}
-.c-status{display:grid;grid-template-columns:150px 92px 110px;column-gap:14px;align-items:start}
-.c-status>*{min-width:0}
+.c-status{grid-column:span 3;display:grid;grid-template-columns:subgrid;align-items:start}
+.c-site{min-width:0}
 .sites-head .h-st{display:none}
 .site-row .db{padding-top:2px}
 .site-row .lk .small{margin-top:4px}
-.site-row .actions,.sites-head .c-act{width:206px}
 .sites-head .c-act{text-align:right}
 .site-row .actions{display:flex;flex-wrap:wrap;justify-content:flex-end;align-content:flex-start;gap:6px}
 .site-row .actions>form{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:6px;margin:0}
@@ -2157,20 +2183,22 @@ a.site-open:hover b{color:var(--cp-aqua);text-decoration:underline}
 #sites:not(.one-site) .site-group{border-bottom:1px solid var(--line)}
 #sites:not(.one-site) .site-group:last-child{border-bottom:0}
 #sites.one-site .site-row{border-bottom:1px solid var(--line)}
-.details-row{padding:0 16px 14px}
+.details-row{grid-column:1/-1;min-width:0;padding:0 16px 14px}
 @container (max-width:1029px){
-	.site-row .actions,.sites-head .c-act{width:118px}
+	.sites-grid{grid-template-columns:minmax(260px,1fr) fit-content(220px) fit-content(150px) fit-content(170px) fit-content(118px)}
 }
 @container (max-width:944px){
-	.c-status{display:flex;flex-direction:column;align-items:flex-start;gap:6px;width:150px}
+	.sites-grid{grid-template-columns:minmax(220px,1fr) fit-content(220px) fit-content(118px)}
+	.c-status{grid-column:auto;display:flex;flex-direction:column;align-items:flex-start;gap:6px}
 	.sites-head .c-status>span{display:none}
-	.sites-head .h-st{display:inline}
+	.sites-head .c-status>.h-st{display:inline}
 	.site-row .db{padding-top:0}
 	.site-row .db::before{content:"Database ";font-weight:600;color:rgba(4,4,2,.55)}
 }
 @container (max-width:639px){
+	.sites-grid,.sites-list,.site-group{display:block}
 	.sites-head{display:none}
-	.site-row{grid-template-columns:minmax(0,1fr) auto;row-gap:8px;padding:14px}
+	.site-row{grid-template-columns:minmax(0,1fr) fit-content(140px);column-gap:16px;row-gap:8px;padding:14px}
 	.site-row>.c-site{grid-row:1;grid-column:1}
 	.site-row>.c-status{grid-row:2;grid-column:1;flex-direction:row;flex-wrap:wrap;align-items:center;gap:6px 12px;width:auto}
 	.site-row>.actions{grid-row:1/3;grid-column:2}
