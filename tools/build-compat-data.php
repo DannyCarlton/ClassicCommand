@@ -141,7 +141,11 @@ function cc_definitions( array $files ) {
 				while ( $p >= 0 && is_array( $t[ $p ] ) && in_array( $t[ $p ][0], array( T_WHITESPACE, T_COMMENT, T_DOC_COMMENT ), true ) ) {
 					$p--;
 				}
-				if ( $p >= 0 && is_array( $t[ $p ] ) && in_array( $t[ $p ][0], array( T_DOUBLE_COLON, T_NEW ), true ) ) {
+				if ( $p >= 0 && is_array( $t[ $p ] ) && T_DOUBLE_COLON === $t[ $p ][0] ) {
+					continue;
+				}
+				if ( $p >= 0 && is_array( $t[ $p ] ) && T_NEW === $t[ $p ][0] ) {
+					$pending_class = true; // anonymous class: no name, but its body holds methods
 					continue;
 				}
 				$j = cc_next( $t, $i );
