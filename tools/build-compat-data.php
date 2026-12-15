@@ -284,7 +284,8 @@ $out = $root . '/agent/cp-guard-agent/data/cp-missing.json';
 if ( ! is_dir( dirname( $out ) ) ) {
 	mkdir( dirname( $out ), 0755, true );
 }
-file_put_contents( $out, json_encode( $data, JSON_UNESCAPED_SLASHES ) . chr( 10 ) );
+// One name per line, so the file diffs well in git.
+file_put_contents( $out, str_replace( '","', '",' . chr( 10 ) . '"', json_encode( $data, JSON_UNESCAPED_SLASHES ) ) . chr( 10 ) );
 printf(
 	'WordPress %s vs ClassicPress %s: %d functions (plus %d stubs), %d classes, %d scripts missing. Written to %s' . PHP_EOL,
 	$data['wordpress'],
