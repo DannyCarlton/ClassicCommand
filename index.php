@@ -636,6 +636,13 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 				cpm_flash( 'good', $label . ': ' . ( $last ? $last['text'] : 'agent updated.' ), $log );
 				break;
 
+			case 'plugin_scan':
+				$log  = cpm_plugin_scan( $id );
+				$job  = cpm_job( $id );
+				$last = $job ? end( $job['lines'] ) : null;
+				cpm_flash( 'good', $label . ': ' . ( $last ? $last['text'] : 'plugins scanned.' ), $log );
+				break;
+
 			case 'plugin_update_all':
 				$log = cpm_plugin_update_all( $id );
 				$job = cpm_job( $id );
@@ -773,7 +780,7 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 	}
 	if ( $ajax ) {
 		header( 'Content-Type: application/json; charset=utf-8' );
-		echo json_encode( array( 'done' => true, 'error' => $failed, 'job' => in_array( $action, array( 'install', 'plugin_update', 'plugin_update_all', 'theme_update', 'theme_update_all', 'theme_add_cp', 'addon_install', 'agent_update', 'manager_update' ), true ) ? cpm_job_report( $id ) : null ) );
+		echo json_encode( array( 'done' => true, 'error' => $failed, 'job' => in_array( $action, array( 'install', 'plugin_update', 'plugin_update_all', 'plugin_scan', 'theme_update', 'theme_update_all', 'theme_add_cp', 'addon_install', 'agent_update', 'manager_update' ), true ) ? cpm_job_report( $id ) : null ) );
 		exit;
 	}
 	cpm_redirect();
@@ -1485,6 +1492,10 @@ $pk_fix   = "On the server, open config.php in the manager's folder (" . CPM_ROO
 		if ( $st && $st['plugin_warnings'] && ! $kept ) {
 			$notes['Plugins that ask for a newer WordPress than ClassicPress reports'] = $st['plugin_warnings'];
 		}
+		$sc_notes = $kept ? array() : cpm_scan_notes( $s );
+		if ( $sc_notes ) {
+			$notes[ 'Plugins the scan says may not work on ClassicPress (scanned ' . cpm_when( $s['plugin_scan']['checked'] ) . ')' ] = $sc_notes;
+		}
 		if ( $st && ! empty( $st['blocked']['quarantined'] ) ) {
 			$notes['In quarantine (wp-content/cpga-data/quarantine)'] = $st['blocked']['quarantined'];
 		}
@@ -1575,6 +1586,9 @@ $pk_fix   = "On the server, open config.php in the manager's folder (" . CPM_ROO
 							} else {
 								echo h( count( $pl['plugins'] ) . ' installed · ' . ( $pl_count['ready'] ? $pl_count['ready'] . ' update' . ( 1 === $pl_count['ready'] ? '' : 's' ) . ' ready' : 'nothing to update' ) . ( $pl_count['held'] ? ' · ' . $pl_count['held'] . ' held back' : '' ) . ' · checked ' . cpm_when( $pl['checked'] ) );
 							}
+							if ( ! empty( $s['plugin_scan']['checked'] ) && ! $kept ) {
+								echo ' &middot; ' . h( 'scanned ' . cpm_when( $s['plugin_scan']['checked'] ) . ': ' . cpm_scan_counts_text( cpm_scan_counts( $s ) ) );
+							}
 							?></span>
 							<?php if ( $pl_ok ) : ?>
 								<form method="post" class="inline plugcheck">
@@ -1582,6 +1596,13 @@ $pk_fix   = "On the server, open config.php in the manager's folder (" . CPM_ROO
 									<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
 									<button class="btn small" name="action" value="plugins">Check plugin updates</button>
 								</form>
+								<?php if ( cpm_agent_feature( $s, 'plugin_scan' ) && ! $kept ) : ?>
+									<form method="post" class="inline js-job" data-action="plugin_scan" data-title="<?php echo h( 'Scanning the plugins on ' . $s['label'] . ' for ClassicPress problems' ); ?>">
+										<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
+										<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
+										<button class="btn small" name="action" value="plugin_scan" title="Read every plugin's files, without running them, for functions, classes and scripts ClassicPress doesn't have. Plugins scanned before are only read again when their version changed.">Scan for ClassicPress problems</button>
+									</form>
+								<?php endif; ?>
 								<?php $offer = cpm_addon_offer( $s ); ?>
 								<?php if ( $offer ) :
 									$ov    = cpm_addon_version();
@@ -1626,7 +1647,7 @@ $pk_fix   = "On the server, open config.php in the manager's folder (" . CPM_ROO
 									$u = $p['update'];
 									?>
 									<tr class="<?php echo $p['active'] ? '' : 'theme-idle'; ?>">
-										<td><b><?php echo h( $p['name'] ); ?></b><?php echo $p['active'] ? '' : ' <span class="muted small">(inactive)</span>'; ?></td>
+										<td><b><?php echo h( $p['name'] ); ?></b><?php echo $p['active'] ? '' : ' <span class="muted small">(inactive)</span>'; ?><?php if ( ! $kept ) : foreach ( cpm_scan_tags( $s, $p['file'] ) as $sc_tag ) : ?> <span class="tag<?php echo '' !== $sc_tag[0] ? ' ' . h( $sc_tag[0] ) : ''; ?>" title="<?php echo h( $sc_tag[2] ); ?>"><?php echo h( $sc_tag[1] ); ?></span><?php endforeach; endif; ?></td>
 										<td class="nowrap"><?php echo h( $u ? $p['version'] . ' → ' . $u['version'] : $p['version'] ); ?></td>
 										<td class="small">
 											<?php if ( ! $u ) : ?>

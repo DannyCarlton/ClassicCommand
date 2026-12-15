@@ -8,7 +8,7 @@
  * @link    https://github.com/DannyCarlton/ClassicCommand
  */
 
-define( 'CPM_VERSION', '1.3.9' );
+define( 'CPM_VERSION', '1.4.0' );
 define( 'CPM_ROOT', dirname( __DIR__ ) );
 define( 'DAY_SECONDS_CPM', 86400 );
 
@@ -801,6 +801,253 @@ function cpm_ext_refresh( $id, $type ) {
 
 function cpm_plugins_refresh( $id ) {
 	return cpm_ext_refresh( $id, 'plugin' );
+}
+
+/**
+ * Plugin compatibility scan (agent 1.4.0): the agent reads every plugin's files, without
+ * running them, for what ClassicPress doesn't have. It works in slices of about 20 seconds
+ * and keeps its place, so this asks again until it's done. Plugins scanned before keep their
+ * result unless their version changed. Runs as the site's job so the page shows progress.
+ * Saves the answer as $site['plugin_scan']. Returns the step log.
+ */
+function cpm_plugin_scan( $id ) {
+	$sites = cpm_sites();
+	if ( ! isset( $sites[ $id ] ) ) {
+		throw new RuntimeException( 'Unknown site.' );
+	}
+	$site = $sites[ $id ];
+	$log  = array();
+	cpm_job_start( $id, 'scan' );
+	try {
+		if ( ! cpm_agent_feature( $site, 'plugin_scan' ) ) {
+			throw new RuntimeException( "Scanning plugins needs agent 1.4.0 or later on the site. Update the agent first (button under the site's name)." );
+		}
+		cpm_job_note( $id, "Asking the site to read its plugins' files. Nothing is run or changed." );
+		$r     = null;
+		$last  = '';
+		$round = 0;
+		while ( $round < 90 ) {
+			$round++;
+			$r    = cpm_call( $site, 'plugin_scan', array( 'budget' => 20 ), 90 )['result'];
+			$note = 'Scanned ' . count( $r['plugins'] ) . ' of ' . (int) $r['total'] . ' plugins'
+				. ( ! empty( $r['current'] ) ? ' (' . $r['current']['name'] . ': ' . (int) $r['current']['done'] . ' of ' . (int) $r['current']['files'] . ' files so far)' : '' ) . '.';
+			if ( $note !== $last ) {
+				cpm_job_note( $id, $note );
+				$last = $note;
+			}
+			if ( ! empty( $r['done'] ) ) {
+				break;
+			}
+		}
+		if ( empty( $r['done'] ) ) {
+			throw new RuntimeException( "The scan didn't finish in " . $round . ' rounds. Click Scan again: it carries on where it stopped.' );
+		}
+		$r['checked'] = time();
+		$s                = cpm_sites()[ $id ];
+		$s['plugin_scan'] = $r;
+		cpm_save_site( $id, $s );
+		if ( empty( $s['plugins'] ) ) {
+			// The tags go on the rows of the plugin list; read it if it never was.
+			cpm_job_note( $id, 'Reading the plugin list, so the results show on each plugin.' );
+			try {
+				cpm_plugins_refresh( $id );
+			} catch ( Exception $e ) {
+				$log[] = 'Click Check plugin updates to see the results on each plugin.';
+			}
+		}
+		$c   = cpm_scan_counts( $s );
+		$msg = 'Scanned ' . count( $r['plugins'] ) . ' plugins against ClassicPress ' . $r['data']['classicpress'] . ': ' . cpm_scan_counts_text( $c ) . '.';
+		cpm_log( $site['label'] . ': ' . $msg );
+		cpm_job_finish( $id, true, $msg, $log );
+		return $log;
+	} catch ( Exception $e ) {
+		cpm_log( $site['label'] . ': plugin scan stopped: ' . $e->getMessage() );
+		cpm_job_finish( $id, false, 'Stopped: ' . $e->getMessage(), $log );
+		throw $e;
+	}
+}
+
+/**
+ * What the last plugin scan found for one plugin, sorted into what it means on ClassicPress.
+ * Returns null when the plugin wasn't scanned, else array(
+ *   'break'   => names (with "()" for functions) that ClassicPress lacks and nothing supplies,
+ *   'bc'      => names Block Content for ClassicPress supplies,
+ *   'stubs'   => block functions ClassicPress only stubs,
+ *   'scripts' => script handles ClassicPress doesn't register,
+ *   'blocks'  => number of block.json files,
+ *   'header'  => the "Requires at least" version when it's above what ClassicPress reports, else '',
+ *   'where'   => name => file:line of the first use, 'p' => the raw result ).
+ */
+function cpm_scan_findings( array $site, $file ) {
+	if ( empty( $site['plugin_scan']['plugins'][ $file ] ) ) {
+		return null;
+	}
+	$scan  = $site['plugin_scan'];
+	$p     = $scan['plugins'][ $file ];
+	$bc    = isset( $scan['remedies']['cp-block-content'] ) ? $scan['remedies']['cp-block-content'] : array();
+	$bc_f  = array_flip( isset( $bc['functions'] ) ? (array) $bc['functions'] : array() );
+	$bc_c  = array_flip( isset( $bc['classes'] ) ? (array) $bc['classes'] : array() );
+	$out   = array( 'break' => array(), 'bc' => array(), 'stubs' => array(), 'scripts' => array(), 'blocks' => (int) $p['blocks'], 'header' => '', 'where' => array(), 'p' => $p );
+	foreach ( (array) $p['functions'] as $key => $i ) {
+		$n                  = $i['name'] . '()';
+		$out[ isset( $bc_f[ $key ] ) ? 'bc' : 'break' ][] = $n;
+		$out['where'][ $n ] = $i['at'];
+	}
+	foreach ( (array) $p['classes'] as $key => $i ) {
+		$n                  = $i['name'];
+		$out[ isset( $bc_c[ $key ] ) ? 'bc' : 'break' ][] = $n;
+		$out['where'][ $n ] = $i['at'];
+	}
+	foreach ( (array) $p['stubs'] as $i ) {
+		$n                  = $i['name'] . '()';
+		$out['stubs'][]     = $n;
+		$out['where'][ $n ] = $i['at'];
+	}
+	foreach ( (array) $p['scripts'] as $i ) {
+		$out['scripts'][]               = $i['name'];
+		$out['where'][ $i['name'] ]     = $i['at'];
+	}
+	$reports = isset( $scan['data']['reports_wp'] ) ? (string) $scan['data']['reports_wp'] : '';
+	if ( '' !== (string) $p['requires'] && '' !== $reports && preg_match( '/^[0-9]+([.][0-9]+)*$/', (string) $p['requires'] ) && version_compare( (string) $p['requires'], $reports, '>' ) ) {
+		$out['header'] = (string) $p['requires'];
+	}
+	return $out;
+}
+
+/** Names with where each was first used: "wp_scrub_utf8() (includes/formatting.php:79)". */
+function cpm_scan_list( array $names, array $where, $max = 8 ) {
+	$out = array();
+	foreach ( array_slice( $names, 0, $max ) as $n ) {
+		$out[] = $n . ( isset( $where[ $n ] ) ? ' (' . $where[ $n ] . ')' : '' );
+	}
+	return implode( ', ', $out ) . ( count( $names ) > $max ? ' and ' . ( count( $names ) - $max ) . ' more' : '' );
+}
+
+/**
+ * Tags for one plugin's row in the Plugins box: list of array( class, label, tooltip ).
+ * Wording stays "may": the scan reads code without knowing which parts run, and the
+ * home and login page checks stay the real test.
+ */
+function cpm_scan_tags( array $site, $file ) {
+	$f = cpm_scan_findings( $site, $file );
+	if ( ! $f ) {
+		return array();
+	}
+	$tags  = array();
+	$bc_on = cpm_addon_active( $site );
+	if ( $f['break'] ) {
+		$tags[] = array( 'bad', 'May break on ClassicPress', "Calls code ClassicPress doesn't have, without checking for it first. When that code runs, the site stops with a fatal error: " . cpm_scan_list( $f['break'], $f['where'] ) . '.' );
+	}
+	if ( $f['bc'] ) {
+		$tags[] = $bc_on
+			? array( '', 'Uses Block Content', 'Uses ' . cpm_scan_list( $f['bc'], $f['where'] ) . ', which ClassicPress lacks and Block Content for ClassicPress (switched on here) supplies.' )
+			: array( 'warn', 'Needs Block Content', 'Uses ' . cpm_scan_list( $f['bc'], $f['where'] ) . ", which ClassicPress lacks. Without Block Content for ClassicPress that's a fatal error when the code runs; with it, the name exists." );
+	}
+	$part = array();
+	if ( $f['scripts'] ) {
+		$part[] = "Needs scripts ClassicPress doesn't have, so the screens or features that load them may come up blank: " . cpm_scan_list( $f['scripts'], $f['where'] ) . '. (Scripts made only for the block editor never load on ClassicPress anyway.)';
+	}
+	if ( $f['stubs'] ) {
+		$part[] = "Calls block functions that ClassicPress only stubs (they do nothing): " . cpm_scan_list( $f['stubs'], $f['where'] ) . '.';
+	}
+	if ( $f['blocks'] ) {
+		$part[] = 'Adds ' . $f['blocks'] . ' block' . ( 1 === $f['blocks'] ? '' : 's' ) . ' (block.json), which need the block editor.';
+	}
+	if ( $part ) {
+		$tags[] = array( 'warn', 'Parts may not work', implode( ' ', $part ) );
+	}
+	if ( '' !== $f['header'] ) {
+		$tags[] = array( '', 'Asks for WordPress ' . $f['header'], 'Its "Requires at least" header is higher than the ' . $site['plugin_scan']['data']['reports_wp'] . " ClassicPress reports, so ClassicPress's own screens won't switch it on or update it." . ( $tags ? '' : ' The scan found nothing in its code that ClassicPress lacks.' ) );
+	}
+	return $tags;
+}
+
+/** How many scanned plugins fall in each group. */
+function cpm_scan_counts( array $site ) {
+	$c = array( 'break' => 0, 'bc' => 0, 'part' => 0, 'header' => 0, 'clean' => 0 );
+	if ( empty( $site['plugin_scan']['plugins'] ) ) {
+		return $c;
+	}
+	foreach ( array_keys( $site['plugin_scan']['plugins'] ) as $file ) {
+		$f = cpm_scan_findings( $site, $file );
+		if ( $f['break'] ) {
+			$c['break']++;
+		} elseif ( $f['bc'] && ! cpm_addon_active( $site ) ) {
+			$c['bc']++;
+		} elseif ( $f['scripts'] || $f['stubs'] || $f['blocks'] ) {
+			$c['part']++;
+		} elseif ( '' !== $f['header'] ) {
+			$c['header']++;
+		} else {
+			$c['clean']++;
+		}
+	}
+	return $c;
+}
+
+function cpm_scan_counts_text( array $c ) {
+	$out = array();
+	if ( $c['break'] ) {
+		$out[] = $c['break'] . ' may break';
+	}
+	if ( $c['bc'] ) {
+		$out[] = $c['bc'] . ( 1 === $c['bc'] ? ' needs' : ' need' ) . ' Block Content';
+	}
+	if ( $c['part'] ) {
+		$out[] = $c['part'] . ' partly';
+	}
+	if ( $c['header'] ) {
+		$out[] = $c['header'] . ' header only';
+	}
+	$out[] = $c['clean'] . ' no problems found';
+	return implode( ', ', $out );
+}
+
+/**
+ * Lines for the site's notes: plugins the last scan says may break on ClassicPress, or
+ * need Block Content for ClassicPress. Only plugins still installed (in the plugin list).
+ */
+function cpm_scan_notes( array $site ) {
+	$out = array();
+	if ( empty( $site['plugin_scan']['plugins'] ) ) {
+		return $out;
+	}
+	$installed = array();
+	if ( ! empty( $site['plugins']['plugins'] ) ) {
+		foreach ( $site['plugins']['plugins'] as $p ) {
+			$installed[ $p['file'] ] = ! empty( $p['active'] );
+		}
+	}
+	foreach ( array_keys( $site['plugin_scan']['plugins'] ) as $file ) {
+		if ( $installed && ! isset( $installed[ $file ] ) ) {
+			continue;
+		}
+		$f    = cpm_scan_findings( $site, $file );
+		$name = $f['p']['name'] . ( $installed && ! $installed[ $file ] ? ' (inactive)' : '' );
+		if ( $f['break'] ) {
+			$out[] = $name . ': may break, calls ' . cpm_scan_list( $f['break'], array(), 4 );
+		} elseif ( $f['bc'] && ! cpm_addon_active( $site ) ) {
+			$out[] = $name . ': needs Block Content for ClassicPress (' . cpm_scan_list( $f['bc'], array(), 4 ) . ')';
+		}
+	}
+	return $out;
+}
+
+/** Active plugins the last scan says need Block Content for ClassicPress. Returns names. */
+function cpm_scan_bc_plugins( array $site ) {
+	$out = array();
+	if ( empty( $site['plugin_scan']['plugins'] ) || empty( $site['plugins']['plugins'] ) ) {
+		return $out;
+	}
+	foreach ( $site['plugins']['plugins'] as $p ) {
+		if ( ! empty( $p['active'] ) ) {
+			$f = cpm_scan_findings( $site, $p['file'] );
+			if ( $f && $f['bc'] ) {
+				$out[] = $p['name'];
+			}
+		}
+	}
+	return $out;
 }
 
 function cpm_themes_refresh( $id ) {
@@ -1981,6 +2228,10 @@ function cpm_addon_offer( array $site ) {
 	}
 	if ( ! empty( $b['patterns'] ) ) {
 		$why[] = 'The active theme has block patterns, which ClassicPress never loads.';
+	}
+	$bc_plugins = cpm_scan_bc_plugins( $site );
+	if ( $bc_plugins ) {
+		$why[] = 'The plugin scan found that ' . implode( ', ', $bc_plugins ) . ( 1 === count( $bc_plugins ) ? ' uses' : ' use' ) . " block classes ClassicPress lacks and this plugin supplies; without it that's a fatal error when the code runs.";
 	}
 	$why  = implode( ' ', $why );
 	$have = $a['version'];

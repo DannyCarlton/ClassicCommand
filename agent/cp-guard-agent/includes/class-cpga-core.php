@@ -20,7 +20,7 @@ class CPGA_Auth_Error extends RuntimeException {}
 
 class CPGA_Core {
 
-	const VERSION      = '1.3.8';
+	const VERSION      = '1.4.0';
 	const GUARD_BEGIN  = '// BEGIN ClassicPress Guard';
 	const GUARD_END    = '// END ClassicPress Guard';
 	const MU_FILE      = 'cp-guard-agent-guard.php';
@@ -254,6 +254,12 @@ class CPGA_Core {
 				);
 			case 'plugins':
 				return $this->plugins_report( ! empty( $params['refresh'] ) );
+			case 'plugin_scan':
+				return $this->plugin_scan(
+					isset( $params['budget'] ) ? (float) $params['budget'] : 20,
+					! empty( $params['refresh'] ),
+					isset( $params['only'] ) ? (array) $params['only'] : array()
+				);
 			case 'plugin_update':
 				return $this->plugin_update( isset( $params['plugin'] ) ? (string) $params['plugin'] : '', isset( $params['job'] ) ? (string) $params['job'] : '' );
 			case 'plugin_restore':
@@ -562,7 +568,7 @@ class CPGA_Core {
 			'agent'           => self::VERSION,
 			'agent_files'     => self::agent_fingerprint(),
 			// What this agent can do, so the manager doesn't depend on version numbers alone.
-			'features'        => array( 'plugins', 'plugin_remove', 'themes', 'theme_remove', 'theme_install_cp', 'addons', 'agent_update', 'core_rollback' ),
+			'features'        => array( 'plugins', 'plugin_remove', 'plugin_scan', 'themes', 'theme_remove', 'theme_install_cp', 'addons', 'agent_update', 'core_rollback' ),
 			'php'             => PHP_VERSION,
 			'time'            => time(),
 			'software'        => $v['cp'] ? 'ClassicPress' : 'WordPress',
@@ -1745,6 +1751,21 @@ class CPGA_Core {
 			throw new RuntimeException( 'WordPress.org answered the ' . $one . ' update check with HTTP ' . wp_remote_retrieve_response_code( $seen ) . '.' );
 		}
 		return $seen;
+	}
+
+	/**
+	 * Plugin compatibility scan (includes/class-cpga-compat.php): reads every plugin's files,
+	 * without running them, for what ClassicPress doesn't have. Runs without WordPress.
+	 * Stops after about $budget seconds (at most 25); call again while 'done' is false.
+	 * Results are kept in wp-content/cpga-data/compat per plugin and version.
+	 */
+	public function plugin_scan( $budget, $refresh, array $only ) {
+		require_once __DIR__ . '/class-cpga-compat.php';
+		$this->ensure_data_dir();
+		$scan = new CPGA_Compat( $this->content . '/plugins', $this->data . '/compat', dirname( __DIR__ ) . '/data/cp-missing.json' );
+		$out  = $scan->run( min( 25, max( 3, (float) $budget ) ), (bool) $refresh, array_map( 'strval', $only ) );
+		$out['site_is_cp'] = null !== $this->read_version()['cp'];
+		return $out;
 	}
 
 	/** Mark the saved update list as stale so WordPress asks again (see plugins_report for why not delete it). */

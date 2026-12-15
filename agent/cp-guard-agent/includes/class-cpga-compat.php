@@ -5,8 +5,8 @@
  *
  * - Functions and classes WordPress defines and ClassicPress doesn't (data/cp-missing.json,
  *   built by tools/build-compat-data.php). A call to one of these is a fatal error on
- *   ClassicPress when it runs. Calls guarded by function_exists() / class_exists() in the
- *   same file, and names the plugin defines itself, don't count.
+ *   ClassicPress when it runs. Names the plugin checks with function_exists() or
+ *   class_exists() anywhere in its files, and names it defines itself, don't count.
  * - Block functions ClassicPress only stubs (they exist, do nothing and return false).
  * - Script handles WordPress registers and ClassicPress doesn't, from *.asset.php files,
  *   handle names in PHP, and wp.* / window.React use in JavaScript. WordPress skips a script
@@ -75,7 +75,7 @@ class CPGA_Compat {
 	/** Stamp that changes when the data or this scanner changes, so old results are redone. */
 	private function stamp() {
 		$d = $this->data();
-		return 'v3|' . $d['built'] . '|' . $d['wordpress'] . '|' . $d['classicpress'];
+		return 'v4|' . $d['built'] . '|' . $d['wordpress'] . '|' . $d['classicpress'];
 	}
 
 	/**
@@ -249,6 +249,8 @@ class CPGA_Compat {
 					'calls_f' => array(),
 					'calls_c' => array(),
 					'scripts' => array(),
+					'guard_f' => array(),
+					'guard_c' => array(),
 					'blocks'  => 0,
 					'skipped' => 0,
 				),
@@ -417,6 +419,12 @@ class CPGA_Compat {
 			}
 		}
 
+		// A plugin often checks in one file and calls in another (Akismet checks
+		// function_exists( 'wp_register_ability' ) before creating the class that calls it),
+		// so names checked anywhere in the plugin don't count either (see finish()).
+		$acc['guard_f'] += $guard_f;
+		$acc['guard_c'] += $guard_c;
+
 		$ns           = '';
 		$uses         = array();
 		$depth        = 0;
@@ -509,7 +517,11 @@ class CPGA_Compat {
 			// Definitions.
 			if ( in_array( $id, $class_kinds, true ) ) {
 				$p = self::sig( $t, $i, -1 );
-				if ( $p >= 0 && is_array( $t[ $p ] ) && in_array( $t[ $p ][0], array( T_DOUBLE_COLON, T_NEW ), true ) ) {
+				if ( $p >= 0 && is_array( $t[ $p ] ) && T_DOUBLE_COLON === $t[ $p ][0] ) {
+					continue;
+				}
+				if ( $p >= 0 && is_array( $t[ $p ] ) && T_NEW === $t[ $p ][0] ) {
+					$pending = true; // anonymous class: no name, but its body holds methods
 					continue;
 				}
 				$j = self::sig( $t, $i, 1 );
@@ -626,16 +638,17 @@ class CPGA_Compat {
 			} );
 			return array_slice( $out, 0, self::LIST_LIMIT, true );
 		};
-		$def_f = $acc['def_f'];
-		$def_c = $acc['def_c'];
+		$def_f = $acc['def_f'] + $acc['guard_f'];
+		$def_c = $acc['def_c'] + $acc['guard_c'];
+		$own_f = $acc['def_f'];
 		$look  = $this->look;
 		// Functions PHP itself has (WordPress ships polyfills for some newer PHP functions;
 		// WordPress isn't loaded here, so function_exists() sees only PHP's own).
 		$functions = $pick( $acc['calls_f'], function ( $f ) use ( $def_f, $look ) {
 			return isset( $def_f[ $f ] ) || isset( $look['stubs'][ $f ] ) || function_exists( $f );
 		} );
-		$stubs = $pick( $acc['calls_f'], function ( $f ) use ( $def_f, $look ) {
-			return isset( $def_f[ $f ] ) || ! isset( $look['stubs'][ $f ] );
+		$stubs = $pick( $acc['calls_f'], function ( $f ) use ( $own_f, $look ) {
+			return isset( $own_f[ $f ] ) || ! isset( $look['stubs'][ $f ] );
 		} );
 		$classes = $pick( $acc['calls_c'], function ( $c ) use ( $def_c ) {
 			return isset( $def_c[ $c ] ) || class_exists( $c, false ) || interface_exists( $c, false );

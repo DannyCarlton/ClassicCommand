@@ -2,7 +2,7 @@
 Contributors: dannycarlton
 Tags: classicpress, security, updates, multisite management
 Requires PHP: 7.4
-Stable tag: 1.3.8
+Stable tag: 1.4.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -25,7 +25,7 @@ Once the site is added to Classic Command, the manager can:
 
 Core updates only ever happen from Classic Command.
 
-Classic Command (formerly ClassicPress Manager) is an independent project. It is not made, endorsed or supported by ClassicPress or the ClassicPress team.
+Classic Command (formerly ClassicPress Manager) is an independent project. It is not made, endorsed or supported by [ClassicPress](https://www.classicpress.net/) or the ClassicPress team.
 
 == Installation ==
 
@@ -40,6 +40,9 @@ Classic Command (formerly ClassicPress Manager) is an independent project. It is
 * A small block in wp-config.php between "BEGIN ClassicPress Guard" and "END ClassicPress Guard".
 
 == Changelog ==
+
+= 1.4.0 =
+* Plugin compatibility scan. Reads every plugin's files, without running them, for what ClassicPress doesn't have: functions and classes WordPress defines and ClassicPress doesn't (a call to one stops the site with a fatal error when it runs; names the plugin checks with function_exists() or class_exists() anywhere in its files don't count), block functions ClassicPress only stubs, scripts ClassicPress doesn't register (from *.asset.php files, script names in PHP and wp.* use in JavaScript), blocks, and the "Requires at least" header. The list of what's missing is in data/cp-missing.json, built from WordPress 7.2 and ClassicPress 2.8.0 by tools/build-compat-data.php. Results are kept per plugin and version in wp-content/cpga-data/compat; a large plugin is scanned across several requests. WordPress isn't loaded for the scan.
 
 = 1.3.8 =
 * Checks block themes for updates. ClassicPress calls a theme without index.php broken and never asks WordPress.org about it, so the agent asks WordPress.org's theme information API itself (answers kept for 12 hours) and reports each one as up to date or with its update. Only themes whose name matches the WordPress.org theme in the same folder are checked, and none that name another update source.
