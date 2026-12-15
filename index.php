@@ -1755,7 +1755,9 @@ $pk_fix   = "On the server, open config.php in the manager's folder (" . CPM_ROO
 											if ( $kept ) {
 												$block_tip = 'Built from HTML templates. Fine on WordPress, where this site stays; ClassicPress could not display it.';
 											}
-											if ( $block_err ) {
+											if ( $block_err && ! empty( $tr['wporg'] ) ) {
+												$block_tip .= " ClassicPress counts a theme without index.php as broken and doesn't check it for updates, so the agent asks WordPress.org directly.";
+											} elseif ( $block_err ) {
 												$block_tip .= ' ClassicPress counts a theme without index.php as broken (it reports: ' . $tr['error'] . ') and doesn\'t check it for updates.';
 											}
 											?>
@@ -1767,10 +1769,16 @@ $pk_fix   = "On the server, open config.php in the manager's folder (" . CPM_ROO
 										</td>
 										<td class="nowrap"><?php echo h( $u ? $tr['version'] . ' → ' . $u['version'] : $tr['version'] ); ?></td>
 										<td class="small">
-											<?php if ( $u && $u['ok'] ) : ?>
+											<?php if ( $u && $u['ok'] && ! empty( $u['wporg'] ) ) : ?>
+												<span class="muted" title="ClassicPress doesn't check block themes for updates, so the agent asked WordPress.org directly. ClassicPress doesn't run block themes itself, so the theme's WordPress version requirement doesn't apply here."><?php echo h( 'Found on WordPress.org' . ( $u['requires_php'] ? '; needs PHP ' . $u['requires_php'] . ', which this site has.' : '.' ) ); ?></span>
+											<?php elseif ( $u && $u['ok'] ) : ?>
 												<span class="muted"><?php echo h( 'Needs WordPress ' . ( $u['requires'] ? $u['requires'] : '(not stated)' ) . ( $u['requires_php'] ? ' and PHP ' . $u['requires_php'] : '' ) . '; fits this site.' ); ?></span>
 											<?php elseif ( $u ) : ?>
 												<span class="bad">Held back:</span> <?php echo h( $u['why'] ); ?>
+											<?php elseif ( $block_err && ! empty( $tr['wporg'] ) && empty( $tr['wporg']['error'] ) ) : ?>
+												<span class="muted" title="<?php echo h( "ClassicPress doesn't check block themes for updates, so the agent asked WordPress.org directly" . ( ! empty( $tr['wporg']['checked'] ) ? ' (' . cpm_when( $tr['wporg']['checked'] ) . ').' : '.' ) ); ?>">Up to date.</span>
+											<?php elseif ( $block_err && ! empty( $tr['wporg']['error'] ) ) : ?>
+												<span class="warn"><?php echo h( 'Not checked for updates: ' . $tr['wporg']['error'] ); ?></span>
 											<?php elseif ( ! empty( $tr['error'] ) || $tr['too_new'] ) : ?>
 												<span class="warn"><?php echo h( trim(
 													( $block_err ? 'Not checked for updates: ClassicPress doesn\'t check block themes.' : ( ! empty( $tr['error'] ) ? 'Not checked for updates: WordPress skips themes it calls broken.' : 'Up to date.' ) )
@@ -1881,7 +1889,7 @@ $pk_fix   = "On the server, open config.php in the manager's folder (" . CPM_ROO
 	<pre class="log"><?php echo h( implode( "\n", cpm_log_tail( 200 ) ) ); ?></pre>
 </section>
 
-<p class="muted small foot">Classic Command <?php echo h( CPM_VERSION ); ?> by <a href="https://dannycarlton.com" target="_blank" rel="noopener">Danny Carlton</a> · <a href="https://github.com/DannyCarlton/ClassicCommand" target="_blank" rel="noopener">GitHub</a> · GPL-2.0-or-later<br>An independent project: not made, endorsed or supported by ClassicPress.</p>
+<p class="muted small foot">Classic Command <?php echo h( CPM_VERSION ); ?> by <a href="https://dannycarlton.com" target="_blank" rel="noopener">Danny Carlton</a> · <a href="https://github.com/DannyCarlton/ClassicCommand" target="_blank" rel="noopener">GitHub</a> · GPL-2.0-or-later<br>An independent project: not made, endorsed or supported by <a href="https://www.classicpress.net/" target="_blank" rel="noopener">ClassicPress</a>.</p>
 <?php
 cpm_page_end();
 

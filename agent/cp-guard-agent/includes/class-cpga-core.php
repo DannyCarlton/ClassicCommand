@@ -20,7 +20,7 @@ class CPGA_Auth_Error extends RuntimeException {}
 
 class CPGA_Core {
 
-	const VERSION      = '1.3.7';
+	const VERSION      = '1.3.8';
 	const GUARD_BEGIN  = '// BEGIN ClassicPress Guard';
 	const GUARD_END    = '// END ClassicPress Guard';
 	const MU_FILE      = 'cp-guard-agent-guard.php';
@@ -1667,12 +1667,17 @@ class CPGA_Core {
 		}
 	}
 
-	/** Why an update can't go on this site (it needs a newer WordPress or PHP), or null. */
-	private function update_blocker( array $u ) {
+	/**
+	 * Why an update can't go on this site (it needs a newer WordPress or PHP), or null.
+	 * $block_theme: a block theme on ClassicPress. ClassicPress doesn't run block themes
+	 * itself, so their "Requires at least" (always above the 6.2 ClassicPress reports)
+	 * says nothing about this site; only PHP is checked.
+	 */
+	private function update_blocker( array $u, $block_theme = false ) {
 		global $wp_version;
 		$wpv = preg_replace( '/[^0-9.].*$/', '', (string) $wp_version );
 		$cp  = $this->read_version()['cp'];
-		if ( ! empty( $u['requires'] ) && version_compare( (string) $u['requires'], $wpv, '>' ) ) {
+		if ( ! $block_theme && ! empty( $u['requires'] ) && version_compare( (string) $u['requires'], $wpv, '>' ) ) {
 			return 'Needs WordPress ' . $u['requires'] . ' or newer; ' . ( $cp ? 'ClassicPress ' . $cp . ' reports ' : 'this site is ' ) . $wpv . '.';
 		}
 		if ( ! empty( $u['requires_php'] ) && version_compare( (string) $u['requires_php'], PHP_VERSION, '>' ) ) {
@@ -2123,6 +2128,104 @@ class CPGA_Core {
 		return rtrim( str_replace( '\\', '/', (string) $a ), '/' ) === rtrim( str_replace( '\\', '/', (string) $b ), '/' );
 	}
 
+	/**
+	 * Updates for block themes that ClassicPress never asks WordPress.org about. ClassicPress
+	 * calls a theme without index.php broken (theme_no_index) and leaves it out of its update
+	 * check, so the agent asks WordPress.org's theme information API about each one itself.
+	 * Answers are kept in the option cpga_block_theme_updates for 12 hours, or until the
+	 * theme's version changes. $refresh asks again; with $only, only that theme is asked about
+	 * and the others keep their saved answers. Returns folder => checked (time, 0 if asking
+	 * failed), installed, latest, error (why it couldn't be checked, or null), entry (an
+	 * update in WordPress's format, or null when up to date).
+	 */
+	private function block_theme_updates( $refresh, $only = '' ) {
+		$saved = get_option( 'cpga_block_theme_updates' );
+		$saved = is_array( $saved ) ? $saved : array();
+		$out   = array();
+		foreach ( wp_get_themes( array( 'errors' => null ) ) as $slug => $theme ) {
+			$slug   = (string) $slug;
+			$errors = $theme->errors();
+			if ( ! is_wp_error( $errors ) || 'theme_no_index' !== $errors->get_error_code() ) {
+				continue;
+			}
+			if ( false !== strpos( $slug, '/' ) || ! self::same_dir( $theme->get_theme_root(), $this->content . '/themes' ) ) {
+				continue;
+			}
+			$installed = (string) $theme->get( 'Version' );
+			$old       = isset( $saved[ $slug ] ) && is_array( $saved[ $slug ] ) ? $saved[ $slug ] : null;
+			if ( '' !== $only && $slug !== $only ) {
+				if ( $old ) {
+					$out[ $slug ] = $old;
+				}
+				continue;
+			}
+			$fresh = $old && isset( $old['installed'], $old['checked'] ) && $old['installed'] === $installed
+				&& (int) $old['checked'] > time() - 12 * HOUR_IN_SECONDS;
+			$out[ $slug ] = ( $fresh && ! $refresh ) ? $old : $this->wporg_theme_check( $slug, $theme, $installed );
+		}
+		update_option( 'cpga_block_theme_updates', $out, false );
+		return $out;
+	}
+
+	/** Ask WordPress.org about one theme. See block_theme_updates(). */
+	private function wporg_theme_check( $slug, $theme, $installed ) {
+		$res  = array(
+			'checked'   => time(),
+			'installed' => $installed,
+			'latest'    => '',
+			'error'     => null,
+			'entry'     => null,
+		);
+		$uri  = trim( (string) $theme->get( 'UpdateURI' ) );
+		$host = '' !== $uri ? strtolower( (string) wp_parse_url( $uri, PHP_URL_HOST ) ) : '';
+		if ( '' !== $uri && ! in_array( $host, array( 'wordpress.org', 'w.org' ), true ) ) {
+			$res['error'] = 'It names its own update source (' . ( '' !== $host ? $host : $uri ) . '), not WordPress.org.';
+			return $res;
+		}
+		$q    = http_build_query( array(
+			'action'  => 'theme_information',
+			'request' => array(
+				'slug'   => $slug,
+				'fields' => array( 'sections' => 0, 'tags' => 0 ),
+			),
+		) );
+		$resp = wp_remote_get( 'https://api.wordpress.org/themes/info/1.2/?' . $q, array( 'timeout' => 30 ) );
+		if ( is_wp_error( $resp ) ) {
+			$res['checked'] = 0;
+			$res['error']   = "Couldn't reach WordPress.org: " . $resp->get_error_message();
+			return $res;
+		}
+		$code = (int) wp_remote_retrieve_response_code( $resp );
+		$data = json_decode( (string) wp_remote_retrieve_body( $resp ), true );
+		if ( 404 === $code || ( is_array( $data ) && ! empty( $data['error'] ) && empty( $data['version'] ) ) ) {
+			$res['error'] = "It isn't on WordPress.org.";
+			return $res;
+		}
+		if ( 200 !== $code || ! is_array( $data ) || empty( $data['version'] ) ) {
+			$res['checked'] = 0;
+			$res['error']   = 'WordPress.org answered with HTTP ' . $code . '.';
+			return $res;
+		}
+		// Same folder name but a different theme: never replace it with WordPress.org's.
+		$name = isset( $data['name'] ) ? html_entity_decode( (string) $data['name'], ENT_QUOTES, 'UTF-8' ) : '';
+		if ( strtolower( trim( $name ) ) !== strtolower( trim( (string) $theme->get( 'Name' ) ) ) ) {
+			$res['error'] = 'The theme in the ' . $slug . ' folder on WordPress.org is called ' . $name . ', so this one is not updated from there.';
+			return $res;
+		}
+		$res['latest'] = (string) $data['version'];
+		if ( version_compare( $res['latest'], $installed, '>' ) && ! empty( $data['download_link'] ) ) {
+			$res['entry'] = array(
+				'theme'        => $slug,
+				'new_version'  => $res['latest'],
+				'url'          => 'https://wordpress.org/themes/' . $slug . '/',
+				'package'      => (string) $data['download_link'],
+				'requires'     => ! empty( $data['requires'] ) ? (string) $data['requires'] : false,
+				'requires_php' => ! empty( $data['requires_php'] ) ? (string) $data['requires_php'] : false,
+			);
+		}
+		return $res;
+	}
+
 	/** Whether the theme the site shows now (with its parent) is a block theme. */
 	private function front_end_is_block() {
 		return $this->theme_report( (string) get_stylesheet(), (string) get_template() )['block'];
@@ -2148,6 +2251,8 @@ class CPGA_Core {
 		$aparent = (string) get_template();
 		$wpv     = preg_replace( '/[^0-9.].*$/', '', (string) $wp_version );
 		$out     = array();
+		// Block themes ClassicPress leaves out of its update check, asked about directly.
+		$bt      = null !== $this->read_version()['cp'] ? $this->block_theme_updates( $refresh ) : array();
 		// errors => null: include themes WordPress calls broken (on ClassicPress that can be the
 		// block-theme parent of the active child theme), so the list shows what the site uses.
 		foreach ( wp_get_themes( array( 'errors' => null ) ) as $slug => $theme ) {
@@ -2196,6 +2301,29 @@ class CPGA_Core {
 					);
 				}
 			}
+			if ( isset( $bt[ $slug ] ) ) {
+				$b             = $bt[ $slug ];
+				$item['wporg'] = array(
+					'checked' => (int) $b['checked'],
+					'latest'  => (string) $b['latest'],
+					'error'   => $b['error'],
+				);
+				if ( null === $item['update'] && ! empty( $b['entry'] ) ) {
+					$u   = $b['entry'];
+					$why = $this->update_blocker( $u, true );
+					if ( ! $why && ! $item['own_root'] ) {
+						$why = "This theme lives outside wp-content/themes, so it isn't updated from here.";
+					}
+					$item['update'] = array(
+						'version'      => (string) $u['new_version'],
+						'requires'     => false !== $u['requires'] ? (string) $u['requires'] : '',
+						'requires_php' => false !== $u['requires_php'] ? (string) $u['requires_php'] : '',
+						'ok'           => null === $why,
+						'why'          => $why,
+						'wporg'        => true,
+					);
+				}
+			}
 			$out[] = $item;
 		}
 		return array(
@@ -2231,10 +2359,19 @@ class CPGA_Core {
 			$this->check_updates( 'themes' );
 			$t = get_site_transient( 'update_themes' );
 			$u = ( is_object( $t ) && isset( $t->response[ $slug ] ) ) ? (array) $t->response[ $slug ] : null;
+			// ClassicPress never asks WordPress.org about block themes; ask directly.
+			$block_u = false;
+			if ( ! $u && null !== $this->read_version()['cp'] ) {
+				$bt = $this->block_theme_updates( true, $slug );
+				if ( ! empty( $bt[ $slug ]['entry'] ) ) {
+					$u       = $bt[ $slug ]['entry'];
+					$block_u = true;
+				}
+			}
 			if ( ! $u || empty( $u['package'] ) ) {
 				throw new RuntimeException( 'WordPress has no update for ' . $name . ' right now.' );
 			}
-			$why = $this->update_blocker( $u );
+			$why = $this->update_blocker( $u, $block_u );
 			if ( $why ) {
 				throw new RuntimeException( 'Held back: ' . $why );
 			}
@@ -2269,7 +2406,27 @@ class CPGA_Core {
 			$this->note( 'Updating ' . $name . ' from ' . $old . ' to ' . $u['new_version'] . ' with WordPress\'s updater.' );
 			$skin     = new CPGA_Upgrader_Skin( $this );
 			$upgrader = new Theme_Upgrader( $skin );
-			$result   = $upgrader->upgrade( $slug, array( 'clear_update_cache' => true ) );
+			// Theme_Upgrader::upgrade() reads the update from WordPress's update list. For a block
+			// theme ClassicPress left out, put WordPress.org's answer there for this one call.
+			// (upgrade() doesn't run the package check that refuses block themes; install() does.)
+			$inject = null;
+			if ( $block_u ) {
+				$inject = function ( $v ) use ( $slug, $u ) {
+					if ( ! is_object( $v ) ) {
+						$v = new stdClass();
+					}
+					if ( ! isset( $v->response ) || ! is_array( $v->response ) ) {
+						$v->response = array();
+					}
+					$v->response[ $slug ] = $u;
+					return $v;
+				};
+				add_filter( 'site_transient_update_themes', $inject, PHP_INT_MAX );
+			}
+			$result = $upgrader->upgrade( $slug, array( 'clear_update_cache' => true ) );
+			if ( $inject ) {
+				remove_filter( 'site_transient_update_themes', $inject, PHP_INT_MAX );
+			}
 			if ( is_wp_error( $result ) || ! $result || $skin->errors ) {
 				$msg = is_wp_error( $result ) ? $result->get_error_message() : ( $skin->errors ? implode( ' ', $skin->errors ) : 'the updater reported failure' );
 				$this->note( 'The update failed (' . $msg . '). Putting ' . $old . ' back.' );
@@ -2287,11 +2444,15 @@ class CPGA_Core {
 				$this->restore_theme_backup( $bdir );
 				throw new RuntimeException( $name . ' ' . $new . ' is a block theme, which ClassicPress can\'t display, so ' . $old . ' was put back.' );
 			}
-			if ( $is_cp && ! $in_use && self::is_block_theme( array( $dest ) ) ) {
+			if ( $is_cp && ! $in_use && ! $block_u && self::is_block_theme( array( $dest ) ) ) {
 				$block_after = true;
 				$this->note( 'Note: ' . $name . ' ' . $new . ' is a block theme. It isn\'t in use, so nothing breaks, but ClassicPress can\'t display it if you switch to it.' );
 			}
 			wp_clean_themes_cache( false );
+			if ( $block_u ) {
+				// Record the new version, so the manager shows it as up to date.
+				$this->block_theme_updates( true, $slug );
+			}
 			$this->prune_theme_backups( $slug );
 			$this->guard_log( 'Theme ' . $name . ' updated from ' . $old . ' to ' . $new . ' by Classic Command (backup ' . basename( $bdir ) . ')' );
 			$this->note( 'Updated ' . $name . ' from ' . $old . ' to ' . $new . '.' );

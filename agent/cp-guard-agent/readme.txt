@@ -2,7 +2,7 @@
 Contributors: dannycarlton
 Tags: classicpress, security, updates, multisite management
 Requires PHP: 7.4
-Stable tag: 1.3.7
+Stable tag: 1.3.8
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -40,6 +40,10 @@ Classic Command (formerly ClassicPress Manager) is an independent project. It is
 * A small block in wp-config.php between "BEGIN ClassicPress Guard" and "END ClassicPress Guard".
 
 == Changelog ==
+
+= 1.3.8 =
+* Checks block themes for updates. ClassicPress calls a theme without index.php broken and never asks WordPress.org about it, so the agent asks WordPress.org's theme information API itself (answers kept for 12 hours) and reports each one as up to date or with its update. Only themes whose name matches the WordPress.org theme in the same folder are checked, and none that name another update source.
+* Updates those themes with WordPress's own updater. Their "Requires at least" is not checked on ClassicPress, since ClassicPress doesn't run block themes itself; "Requires PHP" still is.
 
 = 1.3.7 =
 * Reads wp-config.php without its comments. A commented-out old setting above the real one (#define('DB_NAME', 'old_db');) was taken for the real one, so on such sites the agent used a different database from the site: database status, backups before a conversion, rollbacks, plugin switching and theme removal all went to the old database.
