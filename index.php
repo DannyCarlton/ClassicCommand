@@ -72,6 +72,15 @@ function cpm_csrf() {
 	return $_SESSION['csrf'];
 }
 
+/** Every site's id and name, for the page to ask for each site in its own request. */
+function cpm_site_labels_json() {
+	$out = array();
+	foreach ( cpm_sites() as $id => $site ) {
+		$out[] = array( 'id' => (string) $id, 'label' => (string) $site['label'] );
+	}
+	return json_encode( $out, JSON_INVALID_UTF8_SUBSTITUTE );
+}
+
 function cpm_when( $ts ) {
 	return $ts ? date( 'M j, g:i a', (int) $ts ) : '';
 }
@@ -502,6 +511,21 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 				break;
 
 			case 'refresh':
+				if ( $ajax ) {
+					// One step of Check all sites: the page asks for each site in its own request, so a
+					// long list never runs into the web server's time limit (504 Gateway Timeout).
+					try {
+						$alerts = cpm_refresh( $id );
+					} catch ( Exception $e ) {
+						$failed = $e->getMessage();
+						if ( $site ) {
+							$s          = cpm_sites()[ $id ];
+							$s['error'] = $failed;
+							cpm_save_site( $id, $s );
+						}
+					}
+					break;
+				}
 				$alerts = cpm_refresh( $id );
 				cpm_flash( $alerts ? 'bad' : 'good', $label . ': checked.' . ( $alerts ? ' New alerts below.' : '' ), $alerts );
 				break;
@@ -579,6 +603,9 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 				);
 				cpm_save_settings( $settings );
 				cpm_log( 'Settings saved: blocked plugins ' . ( $settings['blocked_plugins'] ? implode( ', ', $settings['blocked_plugins'] ) : 'none' ) . '; auto-convert back ' . ( $settings['auto_reconvert'] ? 'on' : 'off' ) );
+				if ( $ajax ) {
+					break; // the page sends them to each site next, one request per site
+				}
 				$lines = array();
 				foreach ( array_keys( $sites ) as $sid ) {
 					try {
@@ -780,7 +807,7 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 	}
 	if ( $ajax ) {
 		header( 'Content-Type: application/json; charset=utf-8' );
-		echo json_encode( array( 'done' => true, 'error' => $failed, 'job' => in_array( $action, array( 'install', 'plugin_update', 'plugin_update_all', 'plugin_scan', 'theme_update', 'theme_update_all', 'theme_add_cp', 'addon_install', 'agent_update', 'manager_update' ), true ) ? cpm_job_report( $id ) : null ) );
+		echo json_encode( array( 'done' => true, 'error' => $failed, 'alerts' => isset( $alerts ) ? array_values( $alerts ) : array(), 'job' => in_array( $action, array( 'install', 'plugin_update', 'plugin_update_all', 'plugin_scan', 'theme_update', 'theme_update_all', 'theme_add_cp', 'addon_install', 'agent_update', 'manager_update' ), true ) ? cpm_job_report( $id ) : null ) );
 		exit;
 	}
 	cpm_redirect();
@@ -1165,7 +1192,7 @@ ob_start();
 </section>
 
 <section class="card view" id="protection" data-view="protection"<?php echo $hide( 'protection' ); ?>>
-	<form method="post">
+	<form method="post" class="js-each-site" data-title="Sending the settings to all sites" data-first="settings" data-sites="<?php echo h( cpm_site_labels_json() ); ?>">
 		<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
 		<label>Blocked plugins (folder names in wp-content/plugins, one per line)
 			<textarea name="blocked_plugins" rows="3" class="mono"><?php echo h( implode( "\n", $settings['blocked_plugins'] ) ); ?></textarea>
@@ -2462,7 +2489,7 @@ label.choice input{display:inline;width:auto;margin:0 8px 0 0;vertical-align:-2p
 		<button type="button" class="icon-btn" id="side-toggle" aria-label="Show or hide the menu" title="Show or hide the menu"><?php echo cpm_icon( 'toggle' ); ?></button>
 		<label class="search"><?php echo cpm_icon( 'search' ); ?><input id="site-search" type="search" placeholder="Search sites" autocomplete="off" aria-label="Search sites"><kbd>/</kbd></label>
 		<div class="right">
-			<form method="post" class="inline"><input type="hidden" name="csrf" value="<?php echo h( cpm_csrf() ); ?>"><button class="btn on-dark" name="action" value="refresh_all"><?php echo cpm_icon( 'refresh' ); ?><span class="btn-text">Check all sites</span></button></form>
+			<form method="post" class="inline js-each-site" data-title="Checking all sites" data-sites="<?php echo h( cpm_site_labels_json() ); ?>"><input type="hidden" name="csrf" value="<?php echo h( cpm_csrf() ); ?>"><button class="btn on-dark" name="action" value="refresh_all"><?php echo cpm_icon( 'refresh' ); ?><span class="btn-text">Check all sites</span></button></form>
 			<?php if ( ! empty( $opts['versions'] ) ) :
 				$v     = $opts['versions'];
 				$rel   = $v['release'];
@@ -3113,6 +3140,105 @@ function cpm_page_end() {
 		var box = document.querySelector('#job-dialog .job-body');
 		box.scrollTop = box.scrollHeight;
 	};
+	// Check all sites, and Save and send to all sites: one request per site, with the result of
+	// each. One request for all of them can outlast the web server's time limit (504). Without
+	// JavaScript the form is sent the normal way and does them all at once.
+	document.querySelectorAll('form.js-each-site').forEach(function (form) {
+		form.addEventListener('submit', function (e) {
+			var siteList = JSON.parse(form.getAttribute('data-sites') || '[]');
+			if (e.defaultPrevented || !window.fetch || !dlg || !dlg.showModal || !siteList.length) { return; }
+			e.preventDefault();
+			var state = document.getElementById('job-state');
+			var close = document.getElementById('job-close');
+			var list = document.getElementById('job-steps');
+			var box = document.querySelector('#job-dialog .job-body');
+			var started = Date.now(), at = 0, trouble = 0;
+			var elapsed = function () { return fmt(Math.round((Date.now() - started) / 1000)); };
+			document.getElementById('job-title').textContent = form.getAttribute('data-title');
+			document.getElementById('job-log').innerHTML = '';
+			list.innerHTML = '';
+			state.className = 'small muted';
+			close.disabled = true;
+			dlg.showModal();
+			var show = function () { state.textContent = 'Site ' + Math.min(at + 1, siteList.length) + ' of ' + siteList.length + ': ' + elapsed() + '. Keep this page open until it finishes.'; };
+			show();
+			var tick = setInterval(show, 1000);
+			var row = function (text) {
+				var li = document.createElement('li');
+				li.className = 'now';
+				li.textContent = text;
+				list.appendChild(li);
+				box.scrollTop = box.scrollHeight;
+				return li;
+			};
+			var mark = function (li, cls, notes) {
+				li.className = cls;
+				(notes || []).forEach(function (n) {
+					var d = document.createElement('div');
+					d.className = 'detail';
+					d.textContent = n;
+					li.appendChild(d);
+				});
+				box.scrollTop = box.scrollHeight;
+			};
+			var post = function (data) {
+				return fetch(location.pathname, { method: 'POST', body: data, credentials: 'same-origin', headers: { 'X-CPM-Ajax': '1' } })
+					.then(function (r) {
+						if (!r.ok) { throw new Error(r.status === 504 ? 'No answer within the web server’s time limit. The check may still finish; its result shows after you close this window.' : 'The web server answered with error ' + r.status + '.'); }
+						return r.json().catch(function () {
+							var err = new Error('The manager didn’t send a result. You may have been logged out; close this window to find out.');
+							err.stop = true;
+							throw err;
+						});
+					});
+			};
+			var end = function (text, good) {
+				clearInterval(tick);
+				state.textContent = text;
+				state.className = 'small ' + (good ? 'good' : 'bad');
+				close.disabled = false;
+				close.focus();
+			};
+			var next = function () {
+				if (at >= siteList.length) {
+					end('Finished after ' + elapsed() + '. ' + (trouble ? trouble + (trouble === 1 ? ' site needs' : ' sites need') + ' a look.' : 'No new alerts.'), !trouble);
+					return;
+				}
+				var li = row(siteList[at].label);
+				var data = new FormData();
+				data.append('csrf', form.querySelector('[name=csrf]').value);
+				data.append('action', 'refresh');
+				data.append('site', siteList[at].id);
+				post(data).then(function (res) {
+					if (res.error) { trouble++; mark(li, 'fail', [res.error]); }
+					else if (res.alerts && res.alerts.length) { trouble++; mark(li, 'info', res.alerts); }
+					else { mark(li, 'ok'); }
+				}).catch(function (err) {
+					trouble++;
+					mark(li, 'fail', [err.message]);
+					return err.stop;
+				}).then(function (stop) {
+					if (stop) { end('Stopped after ' + elapsed() + '.', false); return; }
+					at++;
+					next();
+				});
+			};
+			var first = form.getAttribute('data-first');
+			if (!first) { next(); return; }
+			// Save the form itself, then send the result to every site.
+			var li = row('Saving the settings');
+			var data = new FormData(form);
+			data.append('action', first);
+			post(data).then(function (res) {
+				if (res.error) { throw new Error(res.error); }
+				mark(li, 'ok');
+				next();
+			}).catch(function (err) {
+				mark(li, 'fail', [err.message]);
+				end('Stopped after ' + elapsed() + '.', false);
+			});
+		});
+	});
 	document.querySelectorAll('form.js-install, form.js-job').forEach(function (form) {
 		form.addEventListener('submit', function (e) {
 			if (e.defaultPrevented || !window.fetch || !dlg || !dlg.showModal) { return; }
@@ -3121,6 +3247,7 @@ function cpm_page_end() {
 			var state = document.getElementById('job-state');
 			var close = document.getElementById('job-close');
 			var started = Date.now(), finished = false, timer = null;
+			var lost = null, seen = '', seenAt = 0; // the request was cut off, but the job may still be running
 			var elapsed = function () { return fmt(Math.round((Date.now() - started) / 1000)); };
 			document.getElementById('job-title').textContent = form.getAttribute('data-title');
 			document.getElementById('job-steps').innerHTML = '<li class="now">Starting.</li>';
@@ -3132,9 +3259,21 @@ function cpm_page_end() {
 			var poll = function () {
 				fetch('?progress=' + encodeURIComponent(site), { credentials: 'same-origin' })
 					.then(function (r) { return r.json(); })
-					.then(function (j) { if (!finished && j && !j.none && !j.done) { renderJob(j); } })
+					.then(function (j) {
+						if (finished || !j || j.none) { return; }
+						if (!j.done) { renderJob(j); }
+						if (!lost) { return; }
+						var ours = j.now - j.started <= (Date.now() - started) / 1000 + 5; // not an older job's record
+						if (j.done && ours) { end(j, (j.ok ? 'Finished' : 'Stopped') + ' after ' + elapsed() + '.'); return; }
+						var sig = JSON.stringify([j.lines, j.site_progress]);
+						if (sig !== seen) { seen = sig; seenAt = Date.now(); }
+					})
 					.catch(function () {})
-					.then(function () { if (!finished) { timer = setTimeout(poll, 1500); } });
+					.then(function () {
+						if (finished) { return; }
+						if (lost && Date.now() - seenAt > 300000) { end(null, lost); return; }
+						timer = setTimeout(poll, 1500);
+					});
 			};
 			timer = setTimeout(poll, 700);
 			var end = function (j, text) {
@@ -3156,7 +3295,12 @@ function cpm_page_end() {
 					if (j && j.done) { end(j, (j.ok ? 'Finished' : 'Stopped') + ' after ' + elapsed() + '.'); }
 					else { end(null, 'The manager finished but kept no record of the steps. Close this window to see the result.'); }
 				})
-				.catch(function (err) { end(null, 'Lost contact with the manager (' + err.message + '). The site may still be working; close this window and click Check in a minute.'); });
+				.catch(function (err) {
+					// A web server's time limit (504) cuts off the request, not the job. Keep reading its
+					// progress until it ends, and give up only after 5 minutes without a new step.
+					lost = 'Lost contact with the manager (' + err.message + '). The site may still be working; close this window and click Check in a minute.';
+					seenAt = Date.now();
+				});
 		});
 	});
 	if (dlg) {
